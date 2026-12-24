@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import type { Plugin } from "@opencode/plugin/tui"
 import { createAutomationApi } from "../api"
 import { createActionRunner } from "../actions"
@@ -24,7 +24,8 @@ export interface AutomationSidebarProps {
   sessionID?: string
 }
 
-const MAX_NAME_COLS = 20
+// Overall line1 budget stays within ~30 cols (badge prefix + name + current-session mark).
+const MAX_NAME_COLS = 24
 
 export function AutomationSidebar(props: AutomationSidebarProps) {
   const ctx = props.context
@@ -45,7 +46,7 @@ export function AutomationSidebar(props: AutomationSidebarProps) {
 
   const controller = createRefreshController({
     fetchList: (input) => api().list(input),
-    directory: directory(),
+    getDirectory: () => directory(),
   })
   const [state, setState] = createSignal<RefreshState<AutomationInfo>>(controller.getState())
   const unsubscribe = controller.subscribe((next) => setState(next))
@@ -84,8 +85,16 @@ export function AutomationSidebar(props: AutomationSidebarProps) {
     }))
   })
 
-  onMount(() => {
-    if (directory()) void controller.refresh("mount")
+  // Refresh on mount and whenever the resolved project directory changes.
+  // A directory switch clears stale rows and invalidates in-flight responses.
+  let lastDirectory: string | undefined
+  createEffect(() => {
+    const current = directory()
+    if (current === lastDirectory) return
+    const hadPrevious = lastDirectory !== undefined
+    lastDirectory = current
+    if (hadPrevious) controller.reset()
+    if (current) void controller.refresh(hadPrevious ? "directory" : "mount")
   })
 
   onCleanup(() => {

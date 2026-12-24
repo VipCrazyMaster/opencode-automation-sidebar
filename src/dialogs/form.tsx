@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { For, Show, createSignal } from "solid-js"
+import { For, Show, createSignal, onCleanup } from "solid-js"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { TextareaRenderable } from "@opentui/core"
 import type { AutomationApi } from "../api"
@@ -14,7 +14,13 @@ import {
   type FormTriggerType,
   type SubmitFormMode,
 } from "../form"
-import { buildFormKeymapLayer, firstErrorFocus, formFocusFields, type FocusField } from "./focus"
+import {
+  buildFormKeymapLayer,
+  firstErrorFocus,
+  formFocusFields,
+  registerModalKeymapLayer,
+  type FocusField,
+} from "./focus"
 import { t, type Locale, type StringKey } from "../i18n"
 import { themeColor } from "../theme"
 import { leftClick } from "../components/click"
@@ -26,6 +32,8 @@ export interface FormViewProps {
   busy: boolean
   onBusyChange: (busy: boolean) => void
   isClosed: () => boolean
+  /** Owned by the dialog root: false once this form view is no longer active. */
+  isFormActive: () => boolean
   api: Pick<AutomationApi, "create" | "update">
   refreshList: () => Promise<void>
   onSuccessClose: () => void
@@ -61,6 +69,9 @@ export function FormView(props: FormViewProps) {
   )
   const [errors, setErrors] = createSignal<Partial<Record<FormField, string>>>({})
   const [activeField, setActiveField] = createSignal<FocusField>("name")
+  // Per-form-instance lifetime: a cancelled form's layer stays disabled forever,
+  // even if a later form view becomes active while the host keeps old layers.
+  const [formAlive, setFormAlive] = createSignal(true)
   let promptArea: TextareaRenderable | undefined
 
   const isEdit = () => props.mode.kind === "update"
@@ -91,6 +102,8 @@ export function FormView(props: FormViewProps) {
   }
 
   function submit(): void {
+    // Defensive: a stale handler (or late keymap dispatch) must never submit a cancelled form.
+    if (!formAlive() || props.isClosed() || !props.isFormActive()) return
     void submitAutomationForm(props.mode, form(), {
       api: props.api,
       refreshList: props.refreshList,
@@ -114,25 +127,28 @@ export function FormView(props: FormViewProps) {
     })
   }
 
-  // Modal keymap layer for Tab/Shift+Tab/Enter-on-button/Ctrl+Enter; the host
-  // owns disposal when this component unmounts, plus the reactive enabled gate.
-  try {
-    ctx.keymap.layer(
-      buildFormKeymapLayer({
-        isClosed: () => props.isClosed(),
-        busy: () => props.busy,
-        getActiveField: activeField,
-        setActiveField: (field) => setActiveField(field),
-        fields: () => formFocusFields(form().expiresClear),
-        submit,
-        cancel: () => {
-          if (!props.busy) props.onCancel()
-        },
-      }),
-    )
-  } catch {
-    // Keymap layer unavailable: mouse focus, input Enter submit and buttons still work.
-  }
+  // Modal keymap layer for Tab/Shift+Tab/Enter-on-button/Ctrl+Enter. The
+  // reactive enabled gate follows both dialog-closed and form-active state;
+  // the returned disposer (if any) is invoked on cleanup when this view unmounts.
+  const disposeFormLayer = registerModalKeymapLayer(
+    ctx,
+    buildFormKeymapLayer({
+      isClosed: () => props.isClosed(),
+      isActive: () => formAlive() && !props.isClosed() && props.isFormActive(),
+      busy: () => props.busy,
+      getActiveField: activeField,
+      setActiveField: (field) => setActiveField(field),
+      fields: () => formFocusFields(form().expiresClear),
+      submit,
+      cancel: () => {
+        if (!props.busy && formAlive() && !props.isClosed() && props.isFormActive()) props.onCancel()
+      },
+    }),
+  )
+  onCleanup(() => {
+    setFormAlive(false)
+    disposeFormLayer()
+  })
 
   const triggerValue = () => {
     const s = form()

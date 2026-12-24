@@ -19,20 +19,25 @@ export function shouldCommitResponse(args: {
 }
 
 export interface RefreshController {
-  refresh(reason: "mount" | "manual" | "header" | "mutation"): Promise<void>
+  refresh(reason: "mount" | "manual" | "header" | "mutation" | "directory"): Promise<void>
   getState(): RefreshState<AutomationInfo>
   subscribe(listener: (s: RefreshState<AutomationInfo>) => void): () => void
+  /** Clears state and invalidates any in-flight/dir response (used on directory switch). */
+  reset(): void
   dispose(): void
 }
 
 /**
- * On-demand refresh controller (zero timers). At most one fetch is in flight;
- * concurrent triggers merge into at most one trailing refresh; responses are
- * committed only when current and never after dispose.
+ * On-demand refresh controller (zero timers). At most one active fetch wave
+ * is in flight; concurrent triggers merge into at most one trailing refresh;
+ * responses are committed only when current and never after dispose. reset()
+ * supersedes an in-flight directory wave so the new directory can fetch
+ * immediately while the stale response is discarded.
  */
 export function createRefreshController(deps: {
   fetchList: (input: { directory: string }) => Promise<AutomationInfo[]>
-  directory: string
+  /** Read dynamically at each fetch so directory switches never hit a stale project. */
+  getDirectory: () => string
 }): RefreshController {
   let state: RefreshState<AutomationInfo> = { status: "idle", items: [] }
   const listeners = new Set<(s: RefreshState<AutomationInfo>) => void>()
@@ -62,11 +67,17 @@ export function createRefreshController(deps: {
   }
 
   const runFetch = async (): Promise<void> => {
+    const directory = deps.getDirectory()
+    if (!directory) {
+      inFlight = false
+      resolveWaiters()
+      return
+    }
     inFlight = true
     const mySeq = ++latestSeq
     publish({ status: "loading", items: state.items })
     try {
-      const items = await deps.fetchList({ directory: deps.directory })
+      const items = await deps.fetchList({ directory })
       if (shouldCommitResponse({ responseSeq: mySeq, latestSeq, disposed })) {
         publish({ status: "ready", items: Array.isArray(items) ? [...items] : [] })
       }
@@ -81,11 +92,17 @@ export function createRefreshController(deps: {
         })
       }
     }
-    inFlight = false
     if (disposed) {
+      inFlight = false
       resolveWaiters()
       return
     }
+    if (mySeq !== latestSeq) {
+      // Superseded by reset()/a newer wave: never touch the current wave's bookkeeping.
+      if (!inFlight) resolveWaiters()
+      return
+    }
+    inFlight = false
     if (rerunRequested) {
       rerunRequested = false
       void runFetch()
@@ -98,17 +115,22 @@ export function createRefreshController(deps: {
     refresh(reason) {
       void reason
       if (disposed) return Promise.resolve()
+      if (!deps.getDirectory()) return Promise.resolve()
       const promise = new Promise<void>((resolve) => waiters.push(resolve))
-      if (disposed) {
-        resolveWaiters()
-        return promise
-      }
       if (inFlight) {
         rerunRequested = true
         return promise
       }
       void runFetch()
       return promise
+    },
+    reset() {
+      if (disposed) return
+      latestSeq++
+      rerunRequested = false
+      inFlight = false
+      publish({ status: "idle", items: [] })
+      resolveWaiters()
     },
     getState() {
       return state

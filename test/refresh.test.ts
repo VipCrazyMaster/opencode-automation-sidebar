@@ -18,7 +18,7 @@ describe("createRefreshController", () => {
     const inputs: unknown[] = []
     const states: RefreshState<AutomationInfo>[] = []
     const controller = createRefreshController({
-      directory: "/proj",
+      getDirectory: () => "/proj",
       fetchList: async (input) => {
         inputs.push(input)
         return [item]
@@ -42,7 +42,7 @@ describe("createRefreshController", () => {
     let revision = 0
     let calls = 0
     const controller = createRefreshController({
-      directory: "/proj",
+      getDirectory: () => "/proj",
       fetchList: async () => {
         calls++
         revision++
@@ -76,7 +76,7 @@ describe("createRefreshController", () => {
     try {
       let calls = 0
       const controller = createRefreshController({
-        directory: "/proj",
+        getDirectory: () => "/proj",
         fetchList: async () => {
           calls++
           return [makeAutomation()]
@@ -103,7 +103,7 @@ describe("createRefreshController", () => {
     let active = 0
     let maxActive = 0
     const controller = createRefreshController({
-      directory: "/proj",
+      getDirectory: () => "/proj",
       fetchList: () => {
         const current = results[calls]
         calls++
@@ -143,7 +143,7 @@ describe("createRefreshController", () => {
     let active = 0
     let maxActive = 0
     const controller = createRefreshController({
-      directory: "/proj",
+      getDirectory: () => "/proj",
       fetchList: () => {
         const current = defs[calls]
         calls++
@@ -176,7 +176,7 @@ describe("createRefreshController", () => {
     let fail = false
     const item = makeAutomation()
     const controller = createRefreshController({
-      directory: "/proj",
+      getDirectory: () => "/proj",
       fetchList: async () => {
         if (fail) throw new Error("boom")
         return [item]
@@ -197,7 +197,7 @@ describe("createRefreshController", () => {
     let calls = 0
     const states: RefreshState<AutomationInfo>[] = []
     const controller = createRefreshController({
-      directory: "/proj",
+      getDirectory: () => "/proj",
       fetchList: () => {
         calls++
         return pending.promise
@@ -229,7 +229,7 @@ describe("createRefreshController", () => {
     let calls = 0
     const states: RefreshState<AutomationInfo>[] = []
     const controller = createRefreshController({
-      directory: "/proj",
+      getDirectory: () => "/proj",
       fetchList: () => {
         calls++
         return pending.promise
@@ -249,7 +249,7 @@ describe("createRefreshController", () => {
 
   test("unsubscribe stops notifications and a throwing listener does not break the controller", async () => {
     const controller = createRefreshController({
-      directory: "/proj",
+      getDirectory: () => "/proj",
       fetchList: async () => [makeAutomation()],
     })
     const seen: string[] = []
@@ -265,4 +265,115 @@ describe("createRefreshController", () => {
     expect(seen).toEqual(["loading", "ready"])
     controller.dispose()
   })
+  test("reads the directory dynamically on every refresh", async () => {
+    let directory = "/proj-a"
+    const inputs: unknown[] = []
+    const controller = createRefreshController({
+      getDirectory: () => directory,
+      fetchList: async (input) => {
+        inputs.push(input)
+        return [makeAutomation({ id: `from_${input.directory}` })]
+      },
+    })
+    await controller.refresh("mount")
+    expect(inputs[0]).toEqual({ directory: "/proj-a" })
+    expect(controller.getState().items[0].id).toBe("from_/proj-a")
+
+    directory = "/proj-b"
+    await controller.refresh("directory")
+    expect(inputs[1]).toEqual({ directory: "/proj-b" })
+    expect(controller.getState().items[0].id).toBe("from_/proj-b")
+    controller.dispose()
+  })
+
+  test("refresh with an empty directory performs no fetch", async () => {
+    let calls = 0
+    let directory = ""
+    const controller = createRefreshController({
+      getDirectory: () => directory,
+      fetchList: async () => {
+        calls++
+        return [makeAutomation()]
+      },
+    })
+    await controller.refresh("mount")
+    expect(calls).toBe(0)
+    expect(controller.getState()).toEqual({ status: "idle", items: [] })
+    await controller.refresh("manual")
+    expect(calls).toBe(0)
+    directory = "/proj"
+    await controller.refresh("directory")
+    expect(calls).toBe(1)
+    controller.dispose()
+  })
+
+  test("reset clears stale items, discards the in-flight old-directory response and lets the new directory fetch immediately", async () => {
+    let directory = "/proj-a"
+    const first = deferred<AutomationInfo[]>()
+    const second = deferred<AutomationInfo[]>()
+    let calls = 0
+    const inputs: unknown[] = []
+    const controller = createRefreshController({
+      getDirectory: () => directory,
+      fetchList: (input) => {
+        inputs.push(input)
+        const current = calls === 0 ? first : second
+        calls++
+        return current.promise
+      },
+    })
+    const oldStates: RefreshState<AutomationInfo>[] = []
+    const unsubscribeOld = controller.subscribe((state) => oldStates.push(state))
+
+    const oldRefresh = controller.refresh("mount")
+    expect(inputs).toEqual([{ directory: "/proj-a" }])
+    expect(controller.getState().status).toBe("loading")
+
+    directory = "/proj-b"
+    controller.reset()
+    expect(controller.getState()).toEqual({ status: "idle", items: [] })
+    await oldRefresh // reset resolves pending waiters instead of hanging on the stale fetch
+
+    const newRefresh = controller.refresh("directory")
+    expect(inputs).toEqual([{ directory: "/proj-a" }, { directory: "/proj-b" }])
+    expect(calls).toBe(2)
+
+    // Late old-directory response must not overwrite the new loading wave.
+    first.resolve([makeAutomation({ id: "stale_a" })])
+    await flushMicrotasks()
+    expect(controller.getState().items).toEqual([])
+    expect(controller.getState().status).toBe("loading")
+
+    second.resolve([makeAutomation({ id: "fresh_b" })])
+    await newRefresh
+    expect(controller.getState().status).toBe("ready")
+    expect(controller.getState().items.map((item) => item.id)).toEqual(["fresh_b"])
+    expect(oldStates.some((state) => state.items.some((item) => item.id === "stale_a"))).toBe(false)
+    unsubscribeOld()
+    controller.dispose()
+  })
+
+  test("reset followed by an empty directory emits no trailing fetch when the old request settles", async () => {
+    const pending = deferred<AutomationInfo[]>()
+    let directory = "/proj-a"
+    let calls = 0
+    const controller = createRefreshController({
+      getDirectory: () => directory,
+      fetchList: () => {
+        calls++
+        return pending.promise
+      },
+    })
+    const first = controller.refresh("mount")
+    directory = ""
+    controller.reset()
+    await first
+    expect(calls).toBe(1)
+    pending.resolve([makeAutomation({ id: "stale_a" })])
+    await flushMicrotasks()
+    expect(calls).toBe(1)
+    expect(controller.getState()).toEqual({ status: "idle", items: [] })
+    controller.dispose()
+  })
+
 })

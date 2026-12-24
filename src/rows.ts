@@ -1,5 +1,6 @@
 import type { AutomationInfo, LifecycleAction } from "./types"
 import {
+  displayWidth,
   formatAction,
   formatDateTimeLocal,
   formatRelativeTime,
@@ -103,18 +104,44 @@ export function isCurrentSessionAutomation(
   return Boolean(item.sessionID && currentSessionID && item.sessionID === currentSessionID)
 }
 
+const LINE1_NAME_BUDGET_MIN = 1
+const LINE1_MARK_WITH_NAME_MIN = 4
+const LINE2_MAX_COLS = 30
+
+/**
+ * `maxNameCols` is the name+mark budget for line 1 (badge prefix excluded).
+ * The current-session mark is subtracted from the name budget so a narrow
+ * sidebar (~30 cols) never silently clips line 1; if the budget is too small
+ * for both, the mark moves to line 2.
+ */
 export function buildRowModel(
   item: AutomationInfo,
   args: { now: number; currentSessionID?: string; maxNameCols: number; locale: Locale },
 ): RowModel {
   const badge = statusBadge(item)
   const cleanName = item.name.replace(/\s+/g, " ").trim()
-  const shownName = truncateDisplay(item.name, args.maxNameCols)
   const isCurrent = isCurrentSessionAutomation(item, args.currentSessionID)
-  const mark = isCurrent ? ` ·${t(args.locale, "thisSessionMark")}` : ""
-  const line1 = `${badge.symbol} ${shownName}${mark}`
+  const maxCols = Math.max(LINE1_NAME_BUDGET_MIN, Math.floor(args.maxNameCols) || LINE1_NAME_BUDGET_MIN)
 
-  const parts: string[] = []
+  let markOnLine1 = ""
+  let markOnLine2 = ""
+  let nameBudget = maxCols
+  if (isCurrent) {
+    const markText = `·${t(args.locale, "thisSessionMark")}`
+    const inlineMark = ` ${markText}`
+    const candidate = maxCols - displayWidth(inlineMark)
+    if (candidate >= LINE1_MARK_WITH_NAME_MIN) {
+      markOnLine1 = inlineMark
+      nameBudget = candidate
+    } else {
+      markOnLine2 = markText
+    }
+  }
+
+  const shownName = truncateDisplay(item.name, nameBudget)
+  const line1 = `${badge.symbol} ${shownName}${markOnLine1}`
+
+  const parts: string[] = markOnLine2 ? [markOnLine2] : []
   if (item.nextDueAt !== null && item.nextDueAt !== undefined) {
     parts.push(formatRelativeTime(item.nextDueAt, args.now, args.locale))
   } else if (item.status === "done") {
@@ -129,7 +156,7 @@ export function buildRowModel(
   return {
     id: item.id,
     line1,
-    line2: parts.join(" · "),
+    line2: truncateDisplay(parts.join(" · "), LINE2_MAX_COLS),
     line1Tone: badge.tone,
     line2Tone: "muted",
     nameTruncated: shownName !== cleanName,

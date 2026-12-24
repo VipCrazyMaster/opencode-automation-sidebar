@@ -138,6 +138,38 @@ describe("buildRowModel", () => {
     expect(raw.nameTruncated).toBe(false)
   })
 
+
+  test("current-session mark is counted inside the line1 name budget (P2-1, en locale)", () => {
+    const name = "Extremely long automation name that would overflow a narrow sidebar"
+    const item = makeAutomation({ name, sessionID: "ses_1" })
+    const model = buildRowModel(item, { now: NOW, currentSessionID: "ses_1", maxNameCols: 24, locale: "en" })
+    // Badge prefix ("● " = 2 cols) + name budget (24 cols) keeps line1 within ~30 cols.
+    expect(displayWidth(model.line1)).toBeLessThanOrEqual(2 + 24)
+    expect(model.line1).toContain("this session")
+    expect(model.line1).toContain("…")
+    expect(model.nameTruncated).toBe(true)
+    // Detail keeps the complete untruncated name.
+    expect(buildDetailModel(item, "en", NOW).name).toBe(name)
+  })
+
+  test("mark moves to line2 when the name budget is too small for both", () => {
+    const item = makeAutomation({ name: "Long name", sessionID: "ses_1" })
+    const model = buildRowModel(item, { now: NOW, currentSessionID: "ses_1", maxNameCols: 8, locale: "en" })
+    expect(displayWidth(model.line1)).toBeLessThanOrEqual(2 + 8)
+    expect(model.line1).not.toContain("this session")
+    expect(model.line2).toContain("this session")
+  })
+
+  test("line2 stays within the compact metadata budget", () => {
+    const item = makeAutomation({
+      nextDueAt: undefined,
+      trigger: { type: "event", server: "mcp", event: "notify" },
+      lastOutcome: "a very long custom outcome label from a future server",
+    })
+    const model = buildRowModel(item, { now: NOW, currentSessionID: undefined, maxNameCols: 24, locale: "en" })
+    expect(displayWidth(model.line2)).toBeLessThanOrEqual(30)
+  })
+
   test("line2 shows next-due relative time and outcome hint", () => {
     const item = makeAutomation({ nextDueAt: NOW + 5 * 60_000, lastOutcome: "failed" })
     const model = buildRowModel(item, { now: NOW, currentSessionID: undefined, maxNameCols: 20, locale: "zh" })

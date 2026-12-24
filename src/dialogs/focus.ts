@@ -56,6 +56,8 @@ export function firstErrorFocus(errors: Partial<Record<FormField, string>>): Foc
 
 export interface FormKeymapHandlers {
   isClosed: () => boolean
+  /** True only while the dialog is actually showing this form view. */
+  isActive: () => boolean
   busy: () => boolean
   getActiveField: () => FocusField
   setActiveField: (field: FocusField) => void
@@ -67,10 +69,13 @@ export interface FormKeymapHandlers {
 /**
  * Modal keymap layer for the form view: Tab/Shift+Tab move focus, Enter
  * activates a focused button (otherwise the event continues to the input),
- * Ctrl+Enter submits. Created only while the dialog is alive; disposal is
- * handled by the Solid owner plus the reactive `enabled` guard.
+ * Ctrl+Enter submits. Created only while the form view is mounted; the
+ * `enabled` gate follows both dialog-closed and form-active state, and every
+ * handler re-checks it so a stale layer from a cancelled edit can never move
+ * focus or submit.
  */
 export function buildFormKeymapLayer(handlers: FormKeymapHandlers): () => KeymapLayer {
+  const isActive = () => !handlers.isClosed() && handlers.isActive()
   const move = (delta: 1 | -1) => {
     const sequence = handlers.fields()
     if (sequence.length === 0) return
@@ -86,11 +91,12 @@ export function buildFormKeymapLayer(handlers: FormKeymapHandlers): () => Keymap
   return () => ({
     mode: "modal",
     priority: 11,
-    enabled: () => !handlers.isClosed(),
+    enabled: () => isActive(),
     commands: [
       {
         bind: "tab",
         run: (_input?: string, event?: KeyEvent) => {
+          if (!isActive()) return false
           event?.preventDefault()
           move(1)
         },
@@ -98,14 +104,16 @@ export function buildFormKeymapLayer(handlers: FormKeymapHandlers): () => Keymap
       {
         bind: "shift+tab",
         run: (_input?: string, event?: KeyEvent) => {
+          if (!isActive()) return false
           event?.preventDefault()
           move(-1)
         },
       },
       {
         bind: "return",
-        enabled: () => isButtonFocused(),
+        enabled: () => isActive() && isButtonFocused(),
         run: (_input?: string, event?: KeyEvent) => {
+          if (!isActive()) return false
           event?.preventDefault()
           if (handlers.busy()) return
           const field = handlers.getActiveField()
@@ -116,6 +124,7 @@ export function buildFormKeymapLayer(handlers: FormKeymapHandlers): () => Keymap
       {
         bind: "ctrl+return",
         run: (_input?: string, event?: KeyEvent) => {
+          if (!isActive()) return false
           event?.preventDefault()
           if (!handlers.busy()) handlers.submit()
         },
@@ -130,7 +139,7 @@ export interface EscapeKeymapHandlers {
   close: () => void
 }
 
-/** Modal Escape layer: ignored while any mutation is busy, otherwise closes the dialog. */
+/** Modal Escape layer: ignored while closed/busy, otherwise closes the dialog. */
 export function buildEscapeKeymapLayer(handlers: EscapeKeymapHandlers): () => KeymapLayer {
   return () => ({
     mode: "modal",
@@ -140,6 +149,7 @@ export function buildEscapeKeymapLayer(handlers: EscapeKeymapHandlers): () => Ke
       {
         bind: "escape",
         run: (_input?: string, event?: KeyEvent) => {
+          if (handlers.isClosed()) return false
           event?.preventDefault()
           if (handlers.isBusy()) return
           handlers.close()
@@ -147,4 +157,37 @@ export function buildEscapeKeymapLayer(handlers: EscapeKeymapHandlers): () => Ke
       },
     ],
   })
+}
+
+export interface KeymapLayerHost {
+  readonly keymap: {
+    readonly layer: (factory: () => KeymapLayer) => unknown
+  }
+}
+
+/**
+ * Registers a modal keymap layer and returns an idempotent disposer. Hosts
+ * may auto-dispose the layer via Solid ownership (documented API) and/or
+ * return a cleanup function from `layer()`; capturing the return value keeps
+ * cleanup correct even when the host does not auto-dispose.
+ */
+export function registerModalKeymapLayer(host: KeymapLayerHost, factory: () => KeymapLayer): () => void {
+  let returned: unknown
+  try {
+    returned = host.keymap.layer(factory)
+  } catch {
+    return () => {}
+  }
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    if (typeof returned === "function") {
+      try {
+        ;(returned as () => void)()
+      } catch {
+        // Disposal failures must not break dialog cleanup.
+      }
+    }
+  }
 }

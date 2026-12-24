@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { Match, Show, Switch, createSignal, onCleanup } from "solid-js"
+import { Match, Show, Switch, createEffect, createSignal, onCleanup } from "solid-js"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { AutomationApi } from "../api"
 import type { ActionRunner, LifecycleUiHooks } from "../actions"
@@ -12,7 +12,7 @@ import {
   type DetailActionStates,
 } from "../rows"
 import { initialFormState, type SubmitFormMode } from "../form"
-import { buildEscapeKeymapLayer, cancelTargetView } from "./focus"
+import { buildEscapeKeymapLayer, cancelTargetView, registerModalKeymapLayer } from "./focus"
 import { ConfirmDeleteView } from "./confirm"
 import { DetailView } from "./detail"
 import { FormView } from "./form"
@@ -144,22 +144,25 @@ function AutomationDialogRoot(props: {
   const isClosed = () => props.handle.isClosed()
 
   const unsubscribeClosed = props.handle.onClosed(() => setClosedSignal(true))
+
+  const disposeEscapeLayer = registerModalKeymapLayer(
+    ctx,
+    buildEscapeKeymapLayer({
+      isClosed: () => closedSignal() || props.handle.isClosed(),
+      isBusy: () => formBusy() || busyAction() !== null,
+      close: () => props.handle.close(),
+    }),
+  )
+  // Dispose the modal layer as soon as the handle closes, even if the host
+  // keeps the component mounted longer than the active dialog.
+  createEffect(() => {
+    if (closedSignal()) disposeEscapeLayer()
+  })
   onCleanup(() => {
+    disposeEscapeLayer()
     unsubscribeClosed()
     props.handle.teardown()
   })
-
-  try {
-    ctx.keymap.layer(
-      buildEscapeKeymapLayer({
-        isClosed: () => closedSignal() || props.handle.isClosed(),
-        isBusy: () => formBusy() || busyAction() !== null,
-        close: () => props.handle.close(),
-      }),
-    )
-  } catch {
-    // Layer unavailable: host Esc/backdrop closes through onClose cleanup; mutation success still refreshes.
-  }
 
   const hooks: LifecycleUiHooks = {
     isClosed,
@@ -220,7 +223,7 @@ function AutomationDialogRoot(props: {
   }
 
   const onFormCancel = () => {
-    if (isClosed() || formBusy()) return
+    if (isClosed() || formBusy() || view() !== "form") return
     const mode = formMode()
     const destination = cancelTargetView("form", mode && mode.kind === "update" ? "edit" : "create")
     if (destination === "detail" && currentItem()) setView("detail")
@@ -247,6 +250,7 @@ function AutomationDialogRoot(props: {
               busy={formBusy()}
               onBusyChange={onFormBusyChange}
               isClosed={isClosed}
+              isFormActive={() => view() === "form"}
               api={props.deps.api}
               refreshList={props.deps.refreshList}
               onSuccessClose={onFormSuccessClose}

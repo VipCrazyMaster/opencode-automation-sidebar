@@ -205,7 +205,7 @@ describe("disabled handling end to end (AC-011)", () => {
     let calls = 0
     const item = makeAutomation()
     const controller = createRefreshController({
-      directory: "/proj",
+      getDirectory: () => "/proj",
       fetchList: async () => {
         calls++
         if (mode === "disabled") {

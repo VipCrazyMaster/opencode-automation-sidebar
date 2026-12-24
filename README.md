@@ -10,7 +10,7 @@ OpenCode 2.x 的 TUI 侧栏插件（插件 id：`local.sidebar.automation`），
 - 详情 Dialog：点击任一行打开，展示完整字段（全名不截断、id、目录、触发器、时区、动作、到期时间、超时、运行次数、上次运行、上次结果、运行中、截断的最近输出），提供 `暂停 / 恢复 / 立即运行 / 编辑 / 删除` 与 `查看完整输出` 切换。
 - 生命周期操作：每个 automation 独立 in-flight 锁防重复点击；按钮按状态禁用（`pause` 仅 active 且未运行；`resume` 仅 paused 且未运行；`run` 仅在运行中/忙碌时禁用，非 timer 或 inactive 由服务端拒绝并弹 error toast；`delete/edit` 忙碌时禁用）；操作中显示 `⟳ 执行中…` / `⟳ Running…`。
 - 创建 / 编辑表单：支持 `at | every | cron` 触发器 × `prompt | shell` 动作，可选 `expires` / `timeout`；客户端字段级校验 + 服务端错误 toast；`event` 触发与 `code` 动作不提供新建/编辑入口（表单常驻说明 HTTP 限制），已有条目仍可查看并执行生命周期操作。
-- 无后台轮询：仅在挂载时、点击 `↻` / 区块标题、每次 mutation 成功后刷新；并发触发合并，任意时刻最多 1 个 in-flight 请求 + 至多 1 次尾随刷新；过期响应丢弃；卸载时 `dispose()` 立即结束等待且不再写状态。
+- 无后台轮询：仅在挂载时、项目目录变化时（切换到新目录立即清空旧项目行并丢弃迟到响应）、点击 `↻` / 区块标题、每次 mutation 成功后刷新；并发触发合并，任意时刻最多 1 个 in-flight 请求 + 至多 1 次尾随刷新；过期响应丢弃；卸载时 `dispose()` 立即结束等待且不再写状态。
 - 自动隐藏与折叠：`autoHide`（默认 `true`）在无可见任务时隐藏整个区块；`collapsible`（默认 `true`）折叠状态持久化；全部 options 经 `parseOptions` 逐字段校验并回退默认值。
 - 双语：默认 `zh`，`locale: 'en'` 切换英文。
 - 主题：仅使用 `context.theme` token（`text.base/muted/faint`、`text.feedback.{error,warning,success,info}.base`）。
@@ -81,7 +81,7 @@ rg -n 'storage\.store' src   # 仅允许出现在 src/storage.ts
   - 服务端错误：仅显示脱敏后的服务端 `message`（截断 300 字符），error toast，Dialog 保持打开、输入不丢失。
   - 编辑脏字段：仅发送改动字段；未改触发器/到期不会误触发 `done` 任务重激活（OpenCode 原生语义：修改 `done` 任务的 trigger 或 expires 会重新激活它）。`prompt` 动作修改文本时保留原有 `to` 目标；切换为 `shell` 不带 `to`。`expires` 清除显式发送 `expires: false`（仅删空文本视为未改）；`timeout` 清空非空旧值发送 `timeout: false`。无任何改动的保存（no-op）直接关闭 Dialog，不发 `update`、不刷新列表。
   - 取消语义：编辑表单点 `取消` 回到详情视图；创建表单点 `取消` 关闭 Dialog；删除确认点 `取消` 回到详情视图。
-- **键盘**：Dialog 存活期间注册 modal keymap layer（仅作用于当前 Dialog，不是全局命令/快捷键）：
+- **键盘**：Dialog/表单视图存活期间注册 modal keymap layer（仅作用于当前 Dialog 与当前表单实例，不是全局命令/快捷键；取消编辑或关闭 Dialog 后该层立即禁用并释放，旧层不会在新表单/新 Dialog 中生效）：
   - `Tab` / `Shift+Tab` 在 `名称 → 触发器值 → 时区 → 动作内容 → 到期时间 → 超时 → 取消 → 保存` 之间移动焦点（勾选“清除到期”时跳过 `expires`）；trigger/action chips 仅鼠标点击。
   - `Enter`：在单行输入框中提交；当焦点位于 `保存` / `取消` 按钮（文本前显示 `▶`）时激活对应按钮；多行文本框内 `Enter` 换行。
   - `Ctrl+Enter` 在表单内提交；`Esc` 关闭 Dialog（任何 mutation 进行中时忽略）。

@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { describe, expect, test } from "bun:test"
-import { createComponent } from "solid-js"
+import { createComponent, createSignal, getOwner, onCleanup } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { testRender } from "@opentui/solid"
 import type { TestRendererSetup } from "@opentui/core/testing"
@@ -22,6 +22,12 @@ interface ApiImpl {
   delete: (input: { automationID: string }) => Promise<void>
 }
 
+interface LayerEntry {
+  factory: () => unknown
+  disposed: boolean
+  dispose: () => void
+}
+
 interface FakeEnv {
   listImpl: (input: { directory: string }) => Promise<AutomationInfo[]>
   listCalls: unknown[]
@@ -31,7 +37,7 @@ interface FakeEnv {
   dialogSets: unknown[]
   dialogClears: number
   toasts: unknown[]
-  layers: Array<() => unknown>
+  layers: LayerEntry[]
   storageCalls: Array<{ key: string; initial: unknown }>
   storageMutations: Array<Record<string, unknown>>
 }
@@ -41,6 +47,12 @@ function makeContext(
     storageInitial?: Record<string, unknown>
     directory?: string | undefined
     listImpl?: (input: { directory: string }) => Promise<AutomationInfo[]>
+    /** Per-session directory resolution (simulates reactive session/directory changes). */
+    sessionDirectory?: (sessionID: string) => string | undefined
+    fallbackDirectory?: string | undefined
+    /** Host behaviour switches for keymap owner/disposer simulation. */
+    autoDisposeLayers?: boolean
+    returnLayerDisposer?: boolean
   } = {},
 ) {
   const unusedApi = <T,>(): Promise<T> => Promise.reject(new Error("unused api method"))
@@ -65,7 +77,18 @@ function makeContext(
     storageCalls: [],
     storageMutations: [],
   }
-  const directory = opts.directory === undefined ? "/proj" : opts.directory
+  const directory = opts.sessionDirectory
+    ? "fallbackDirectory" in opts
+      ? opts.fallbackDirectory
+      : undefined
+    : opts.directory === undefined
+      ? "/proj"
+      : opts.directory
+  const resolveSessionDirectory = (sessionID: string): string | undefined => {
+    if (!sessionID) return undefined
+    if (opts.sessionDirectory) return opts.sessionDirectory(sessionID)
+    return directory
+  }
   const theme = {
     text: {
       base: "#ffffff",
@@ -87,8 +110,11 @@ function makeContext(
     renderer: { clearSelection: () => {}, requestRender: () => {} },
     data: {
       session: {
-        get: (sessionID: string) =>
-          sessionID ? { location: directory === undefined ? undefined : { directory } } : undefined,
+        get: (sessionID: string) => {
+          if (!sessionID) return undefined
+          const sessionDir = resolveSessionDirectory(sessionID)
+          return { location: sessionDir === undefined ? undefined : { directory: sessionDir } }
+        },
       },
       location: {
         default: () => ({ directory }),
@@ -140,7 +166,18 @@ function makeContext(
     },
     keymap: {
       layer(factory: () => unknown) {
-        env.layers.push(factory)
+        const entry: LayerEntry = {
+          factory,
+          disposed: false,
+          dispose() {
+            entry.disposed = true
+          },
+        }
+        env.layers.push(entry)
+        // Owner-aware host: layers auto-dispose with the Solid owner that
+        // registered them (unless a test opts into a non-disposing host).
+        if (opts.autoDisposeLayers !== false && getOwner()) onCleanup(() => entry.dispose())
+        return opts.returnLayerDisposer === false ? undefined : entry.dispose
       },
       commands: () => [],
       dispatch: () => {},
@@ -256,16 +293,72 @@ async function renderLatestDialog(env: FakeEnv, index: number, width = 96, heigh
   return view
 }
 
+interface TestCommand {
+  bind?: string | false
+  enabled?: boolean | (() => boolean)
+  run: (input?: string, event?: unknown) => unknown
+}
+
+interface TestLayer {
+  mode?: string
+  priority?: number
+  enabled?: boolean | (() => boolean)
+  commands?: TestCommand[]
+}
+
+interface TestKeyEvent {
+  defaultPrevented: boolean
+  preventDefault: () => void
+}
+
+const readLayer = (entry: LayerEntry): TestLayer => entry.factory() as TestLayer
+const layerEnabled = (layer: TestLayer): boolean =>
+  typeof layer.enabled === "function" ? layer.enabled() : layer.enabled !== false
+const commandEnabled = (command: TestCommand): boolean =>
+  typeof command.enabled === "function" ? command.enabled() : command.enabled !== false
+
+function makeKeyEvent(): TestKeyEvent {
+  return {
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true
+    },
+  }
+}
+
 function layerBindings(env: FakeEnv): string[] {
   const binds: string[] = []
-  for (const factory of env.layers) {
-    const layer = factory() as { mode?: string; commands?: Array<{ bind?: string | false }> }
+  for (const entry of env.layers) {
+    const layer = readLayer(entry)
     if (layer.mode !== "modal") continue
     for (const command of layer.commands ?? []) {
       if (typeof command.bind === "string") binds.push(command.bind)
     }
   }
   return binds
+}
+
+/** Finds the form layer (identified by its tab/ctrl+return bindings). */
+function findFormLayer(env: FakeEnv): LayerEntry | undefined {
+  return env.layers.find((entry) => {
+    const layer = readLayer(entry)
+    return layer.mode === "modal" && (layer.commands ?? []).some((command) => command.bind === "ctrl+return")
+  })
+}
+
+/** Simulates the host dispatching a bound key to every enabled modal command. */
+function dispatchKey(env: FakeEnv, bind: string): TestKeyEvent {
+  const event = makeKeyEvent()
+  for (const entry of env.layers) {
+    if (entry.disposed) continue
+    const layer = readLayer(entry)
+    if (layer.mode !== "modal" || !layerEnabled(layer)) continue
+    for (const command of layer.commands ?? []) {
+      if (command.bind !== bind || !commandEnabled(command)) continue
+      command.run(undefined, event)
+    }
+  }
+  return event
 }
 
 describe("AutomationSidebar component", () => {
@@ -406,7 +499,8 @@ describe("AutomationSidebar component", () => {
       expect(made.env.listCalls).toHaveLength(2)
       const frame = view.captureCharFrame()
       expect(frame).toContain("Automations (1)")
-      expect(frame).toContain("Recovered task")
+      expect(frame).toContain("Recovered")
+      expect(frame).toContain("·this session")
       expect(frame).not.toContain("automations: true")
     } finally {
       cleanup()
@@ -775,6 +869,283 @@ describe("dialog handle ownership", () => {
     expect(made.env.dialogClears).toBe(2)
     closeActiveAutomationDialog()
     expect(made.env.dialogClears).toBe(2)
+  })
+})
+
+describe("keymap layer gating and cleanup (P1-1)", () => {
+  test("stale form layer cannot hijack keys or submit a cancelled edit even when the host keeps layers", async () => {
+    const item = makeAutomation({ id: "aut_1", name: "Daily triage", sessionID: "ses_1" })
+    const made = makeContext({
+      listImpl: async () => [item],
+      autoDisposeLayers: false,
+      returnLayerDisposer: false,
+    })
+    Object.assign(made.ctx as unknown as Record<string, unknown>, { options: { locale: "zh", autoHide: true } })
+    let updateCalls = 0
+    let updatePayload: unknown
+    made.env.apiImpl.update = (input) => {
+      updateCalls++
+      updatePayload = input
+      return Promise.resolve({ ...item, name: "Daily triage renamed" })
+    }
+    const cleanup = plugin.setup!(made.ctx) as () => void
+    const render = made.getSlot() as (input: { sessionID: string }) => never
+    const sidebar = await testRender(() => createComponent(render, { sessionID: "ses_1" }), {
+      width: 42,
+      height: 16,
+    })
+    let dialog: TestRendererSetup | undefined
+    let reopened: TestRendererSetup | undefined
+    try {
+      await tick(sidebar, 4)
+      await click(sidebar, "automation-sidebar.row.aut_1")
+      dialog = await renderLatestDialog(made.env, 0)
+      const oldEscape = made.env.layers[0]
+      expect(oldEscape).toBeTruthy()
+
+      await click(dialog, "automation-detail.edit")
+      const staleEntry = findFormLayer(made.env)
+      expect(staleEntry).toBeTruthy()
+      if (!staleEntry) throw new Error("form layer not registered")
+      expect(staleEntry.disposed).toBe(false)
+      expect(layerEnabled(readLayer(staleEntry))).toBe(true)
+
+      // Dirty the edit form, then cancel back to detail.
+      await click(dialog, "automation-form.name")
+      await dialog.mockInput.typeText(" dirty")
+      await tick(dialog, 2)
+      await click(dialog, "automation-form.cancel")
+      await tick(dialog, 3)
+      expect(dialog.captureCharFrame()).toContain("任务详情")
+      expect(made.env.dialogClears).toBe(0)
+      // Host kept the layer registered, but its enabled gate must now be false.
+      expect(staleEntry.disposed).toBe(false)
+      expect(layerEnabled(readLayer(staleEntry))).toBe(false)
+
+      const staleLayer = readLayer(staleEntry)
+      const staleCtrl = (staleLayer.commands ?? []).find((command) => command.bind === "ctrl+return")
+      const staleReturn = (staleLayer.commands ?? []).find((command) => command.bind === "return")
+      const staleTab = (staleLayer.commands ?? []).find((command) => command.bind === "tab")
+      expect(staleCtrl).toBeTruthy()
+      expect(staleReturn).toBeTruthy()
+      expect(staleTab).toBeTruthy()
+
+      // Host-level dispatch respects enabled gates: nothing happens.
+      const ctrlEvent = dispatchKey(made.env, "ctrl+return")
+      await tick(dialog, 4)
+      expect(ctrlEvent.defaultPrevented).toBe(false)
+      expect(updateCalls).toBe(0)
+      expect(made.env.listCalls).toHaveLength(1)
+      expect(made.env.dialogClears).toBe(0)
+      expect(dialog.captureCharFrame()).toContain("任务详情")
+
+      // Even a direct invocation that bypasses host gating is guarded in the handlers.
+      staleCtrl?.run(undefined, makeKeyEvent())
+      staleReturn?.run(undefined, makeKeyEvent())
+      staleTab?.run(undefined, makeKeyEvent())
+      await tick(dialog, 4)
+      expect(updateCalls).toBe(0)
+      expect(made.env.listCalls).toHaveLength(1)
+      expect(made.env.dialogClears).toBe(0)
+      expect(dialog.captureCharFrame()).toContain("任务详情")
+
+      // A fresh edit form is active again and submits through Ctrl+Enter.
+      await click(dialog, "automation-detail.edit")
+      await tick(dialog, 2)
+      const freshForm = made.env.layers.filter((entry) => entry !== staleEntry && entry !== oldEscape).at(-1)
+      expect(freshForm).toBeTruthy()
+      if (!freshForm) throw new Error("fresh form layer not registered")
+      expect(freshForm.disposed).toBe(false)
+      expect(layerEnabled(readLayer(freshForm))).toBe(true)
+      expect(layerEnabled(readLayer(staleEntry))).toBe(false)
+
+      await click(dialog, "automation-form.name")
+      await dialog.mockInput.typeText(" renamed")
+      await tick(dialog, 2)
+      const freshEvent = dispatchKey(made.env, "ctrl+return")
+      await tick(dialog, 6)
+      expect(freshEvent.defaultPrevented).toBe(true)
+      expect(updateCalls).toBe(1)
+      expect(updatePayload).toEqual({ automationID: "aut_1", name: "Daily triage renamed" })
+      expect(made.env.listCalls).toHaveLength(2)
+      expect(made.env.dialogClears).toBe(1)
+
+      // The closed dialog's escape layer is disabled and cannot affect a new dialog.
+      expect(layerEnabled(readLayer(oldEscape))).toBe(false)
+      await click(sidebar, "automation-sidebar.row.aut_1")
+      reopened = await renderLatestDialog(made.env, 1)
+      expect(reopened.captureCharFrame()).toContain("任务详情")
+      const oldEscapeCommand = (readLayer(oldEscape).commands ?? []).find((command) => command.bind === "escape")
+      oldEscapeCommand?.run(undefined, makeKeyEvent())
+      await tick(reopened, 3)
+      expect(made.env.dialogClears).toBe(1)
+      expect(reopened.captureCharFrame()).toContain("任务详情")
+    } finally {
+      cleanup()
+      reopened?.renderer.destroy()
+      dialog?.renderer.destroy()
+      sidebar.renderer.destroy()
+    }
+  })
+
+  test("owner-aware host: layers dispose on view switch and dialog close, reopen registers fresh layers", async () => {
+    const item = makeAutomation({ id: "aut_1", name: "Daily triage", sessionID: "ses_1" })
+    const made = makeContext({ listImpl: async () => [item] })
+    Object.assign(made.ctx as unknown as Record<string, unknown>, { options: { locale: "zh", autoHide: true } })
+    const cleanup = plugin.setup!(made.ctx) as () => void
+    const render = made.getSlot() as (input: { sessionID: string }) => never
+    const sidebar = await testRender(() => createComponent(render, { sessionID: "ses_1" }), {
+      width: 42,
+      height: 16,
+    })
+    let dialog: TestRendererSetup | undefined
+    let reopened: TestRendererSetup | undefined
+    try {
+      await tick(sidebar, 4)
+      await click(sidebar, "automation-sidebar.row.aut_1")
+      dialog = await renderLatestDialog(made.env, 0)
+      expect(made.env.layers).toHaveLength(1)
+      const escapeEntry = made.env.layers[0]
+      expect(escapeEntry.disposed).toBe(false)
+      expect(layerEnabled(readLayer(escapeEntry))).toBe(true)
+
+      await click(dialog, "automation-detail.edit")
+      const formEntry = findFormLayer(made.env)
+      expect(formEntry).toBeTruthy()
+      if (!formEntry) throw new Error("form layer not registered")
+      expect(made.env.layers).toHaveLength(2)
+      expect(formEntry.disposed).toBe(false)
+      expect(layerEnabled(readLayer(formEntry))).toBe(true)
+
+      await click(dialog, "automation-form.cancel")
+      await tick(dialog, 3)
+      expect(dialog.captureCharFrame()).toContain("任务详情")
+      expect(formEntry.disposed).toBe(true)
+      expect(layerEnabled(readLayer(formEntry))).toBe(false)
+
+      await click(dialog, "automation-detail.close")
+      await tick(dialog, 4)
+      expect(made.env.dialogClears).toBe(1)
+      expect(escapeEntry.disposed).toBe(true)
+      expect(layerEnabled(readLayer(escapeEntry))).toBe(false)
+      expect(made.env.layers.every((entry) => entry.disposed)).toBe(true)
+
+      await click(sidebar, "automation-sidebar.row.aut_1")
+      reopened = await renderLatestDialog(made.env, 1)
+      expect(made.env.layers).toHaveLength(3)
+      const newEscape = made.env.layers[2]
+      expect(newEscape.disposed).toBe(false)
+      expect(layerEnabled(readLayer(newEscape))).toBe(true)
+      // Stale layers stay disposed/disabled after reopen.
+      expect(layerEnabled(readLayer(escapeEntry))).toBe(false)
+      expect(layerEnabled(readLayer(formEntry))).toBe(false)
+
+      dispatchKey(made.env, "escape")
+      await tick(reopened, 4)
+      expect(made.env.dialogClears).toBe(2)
+      expect(newEscape.disposed).toBe(true)
+      expect(layerEnabled(readLayer(newEscape))).toBe(false)
+    } finally {
+      cleanup()
+      reopened?.renderer.destroy()
+      dialog?.renderer.destroy()
+      sidebar.renderer.destroy()
+    }
+  })
+})
+
+describe("directory tracking (P1-2)", () => {
+  test("directory switch A→B fetches B, clears/discards stale A rows and ignores the late A response", async () => {
+    const itemA = makeAutomation({ id: "aut_a", name: "Alpha task", sessionID: "ses_a" })
+    const itemB = makeAutomation({ id: "aut_b", name: "Beta task", sessionID: "ses_b" })
+    const pendingA = deferred<AutomationInfo[]>()
+    const pendingB = deferred<AutomationInfo[]>()
+    const byDirectory: Record<string, ReturnType<typeof deferred<AutomationInfo[]>>> = {
+      "/proj-a": pendingA,
+      "/proj-b": pendingB,
+    }
+    const made = makeContext({
+      sessionDirectory: (sid) => (sid === "ses_a" ? "/proj-a" : sid === "ses_b" ? "/proj-b" : undefined),
+      listImpl: (input) => byDirectory[input.directory].promise,
+    })
+    Object.assign(made.ctx as unknown as Record<string, unknown>, { options: { locale: "en", autoHide: true } })
+    const [session, setSession] = createSignal("ses_a")
+    const cleanup = plugin.setup!(made.ctx) as () => void
+    const render = made.getSlot() as (input: { sessionID: string }) => never
+    const view = await testRender(
+      () =>
+        createComponent(render, {
+          get sessionID() {
+            return session()
+          },
+        }),
+      { width: 60, height: 16 },
+    )
+    try {
+      await tick(view, 3)
+      expect(made.env.listCalls).toEqual([{ directory: "/proj-a" }])
+
+      setSession("ses_b")
+      await tick(view, 3)
+      expect(made.env.listCalls).toEqual([{ directory: "/proj-a" }, { directory: "/proj-b" }])
+
+      // Late response from project A must be discarded, never rendered or committed.
+      pendingA.resolve([itemA])
+      await tick(view, 4)
+      expect(view.captureCharFrame()).not.toContain("Alpha task")
+      expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_a")).toBeFalsy()
+
+      pendingB.resolve([itemB])
+      await tick(view, 5)
+      expect(view.captureCharFrame()).toContain("Beta task")
+      expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_b")).toBeTruthy()
+      expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_a")).toBeFalsy()
+      expect(made.env.listCalls).toHaveLength(2)
+
+      // Unchanged directory does not trigger extra fetches.
+      await tick(view, 6)
+      expect(made.env.listCalls).toHaveLength(2)
+    } finally {
+      cleanup()
+      view.renderer.destroy()
+    }
+  })
+
+  test("directory resolving late from empty fetches exactly once; unchanged directory stays quiet", async () => {
+    const made = makeContext({
+      sessionDirectory: (sid) => (sid === "ses_empty" ? "" : sid === "ses_1" ? "/proj" : undefined),
+      listImpl: async () => [makeAutomation({ id: "aut_1", name: "Late task", sessionID: "ses_1" })],
+    })
+    Object.assign(made.ctx as unknown as Record<string, unknown>, { options: { locale: "zh", autoHide: true } })
+    const [session, setSession] = createSignal("ses_empty")
+    const cleanup = plugin.setup!(made.ctx) as () => void
+    const render = made.getSlot() as (input: { sessionID: string }) => never
+    const view = await testRender(
+      () =>
+        createComponent(render, {
+          get sessionID() {
+            return session()
+          },
+        }),
+      { width: 42, height: 14 },
+    )
+    try {
+      await tick(view, 4)
+      expect(made.env.listCalls).toHaveLength(0)
+      expect(view.captureCharFrame().trim()).toBe("")
+
+      setSession("ses_1")
+      await tick(view, 4)
+      expect(made.env.listCalls).toEqual([{ directory: "/proj" }])
+      expect(view.captureCharFrame()).toContain("Late task")
+      expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_1")).toBeTruthy()
+
+      await tick(view, 6)
+      expect(made.env.listCalls).toHaveLength(1)
+    } finally {
+      cleanup()
+      view.renderer.destroy()
+    }
   })
 })
 
