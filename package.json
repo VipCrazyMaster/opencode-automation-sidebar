@@ -1,0 +1,40 @@
+{
+  "name": "opencode-automation-sidebar",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "OpenCode TUI sidebar plugin for viewing and managing native Automations",
+  "exports": {
+    "./tui": "./dist/tui.tsx"
+  },
+  "files": [
+    "dist",
+    "src",
+    "tui.tsx",
+    "README.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "bun run scripts/build.ts",
+    "test": "bun test --conditions=browser --preload @opentui/solid/preload"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.0.32",
+    "@opentui/core": ">=0.5.17",
+    "@opentui/solid": ">=0.5.17",
+    "solid-js": "^1"
+  },
+  "devDependencies": {
+    "@opencode/client": "2.6.7",
+    "@opencode/plugin": "2.6.7",
+    "@opencode/theme": "2.6.7",
+    "@opentui/core": "0.9.18",
+    "@opentui/solid": "0.9.19",
+    "bun-types": "1.3.14",
+    "solid-js": "^1.9.12",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "@opentui/core": "0.9.18"
+  }
+}
