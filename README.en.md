@@ -311,7 +311,7 @@ bun test --conditions=browser --preload @opentui/solid/preload
 bun run build        # emits compiled dist/tui.tsx (validates plugin id)
 ```
 
-Current test suite: 170 tests in 13 files (pure logic, adapter contract, settings model/controller/command, headless component rendering, spinner lifecycle).
+Current test suite: 175 tests in 13 files (pure logic, adapter contract, settings model/controller/command, headless component rendering, spinner lifecycle).
 
 - Runtime `dependencies` is empty; `peerDependencies` are `@opencode/plugin`, `@opentui/core`, `@opentui/solid`, `solid-js`. Build uses `@opentui/solid/bun-plugin` with `packages: 'external'` so host dependencies are never bundled.
 - Dev dependencies pin OpenCode `2.6.7` type packages and `@opentui/solid@0.9.19`; `@opentui/core@0.9.18` plus `overrides: { "@opentui/core": "0.9.18" }` keeps a single physical copy. Typechecking uses `bun-types@1.3.14` with `tsconfig.json` `types: ["bun-types"]`.

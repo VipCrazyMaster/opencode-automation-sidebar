@@ -26,10 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Auto-hidden empty sections stay invisible during the initial loading refresh instead of briefly flashing a loading header; loading UI still appears when `autoHide: false` or items exist, and disabled/error hints remain visible.
 - Cancelled edit forms can never be resubmitted by a stale modal keymap layer; form layers are gated per form instance and disposed on close/unmount.
 - Current-session mark width is counted inside the line-1 budget so long names truncate within the narrow sidebar; detail and confirm dialogs still show the full name.
 - `at` trigger placeholder advertises only absolute/ISO datetime formats accepted by validation.
 
 ### Tests
 
-- Automated `bun:test` suite (170 tests across 13 files) covering pure logic, adapter contracts, refresh controller, settings model/controller/command, Settings Dialog headless interaction, dialog replacement/in-flight refresh, reactive propagation, spinner lifecycle and headless sidebar/dialog rendering.
+- Automated `bun:test` suite (175 tests across 13 files) covering pure logic, adapter contracts, refresh controller, settings model/controller/command, Settings Dialog headless interaction, dialog replacement/in-flight refresh, reactive propagation, spinner lifecycle and headless sidebar/dialog rendering.

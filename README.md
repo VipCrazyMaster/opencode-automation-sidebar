@@ -319,7 +319,7 @@ bun test --conditions=browser --preload @opentui/solid/preload
 bun run build        # 产出 dist/tui.tsx（已编译 JSX，含插件 id 校验）
 ```
 
-当前测试：170 个用例，13 个文件（纯逻辑、适配器契约、设置模型/控制器/命令、headless 组件渲染、spinner 生命周期）。
+当前测试：175 个用例，13 个文件（纯逻辑、适配器契约、设置模型/控制器/命令、headless 组件渲染、spinner 生命周期）。
 
 - 运行时 `dependencies` 为空；`peerDependencies` 为 `@opencode/plugin`、`@opentui/core`、`@opentui/solid`、`solid-js`；构建使用 `@opentui/solid/bun-plugin`、`packages: 'external'`，不打包宿主依赖。
 - 开发依赖固定 OpenCode `2.6.7` 类型包与 `@opentui/solid@0.9.19`；通过 `devDependencies` `@opentui/core@0.9.18` + `overrides: { "@opentui/core": "0.9.18" }` 保持单一副本。类型检查包为 `bun-types@1.3.14`，`tsconfig.json` 使用 `types: ["bun-types"]`。

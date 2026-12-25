@@ -738,8 +738,9 @@ function computeSectionVisibility(input) {
     return "disabled";
   if (input.status === "error")
     return "error";
-  if (input.status === "loading" && input.filteredCount === 0)
-    return "loading";
+  if (input.status === "loading" && input.filteredCount === 0) {
+    return input.autoHide ? "hidden" : "loading";
+  }
   if (input.filteredCount === 0) {
     return input.autoHide ? "hidden" : "header-only";
   }

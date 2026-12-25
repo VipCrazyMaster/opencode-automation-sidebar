@@ -68,12 +68,30 @@ describe("computeSectionVisibility", () => {
     expect(computeSectionVisibility(visibility({ status: "disabled", autoHide: true, collapsed: true }))).toBe("disabled")
   })
 
-  test("loading shows loading only when there are no items yet", () => {
-    expect(computeSectionVisibility(visibility({ status: "loading", filteredCount: 0 }))).toBe("loading")
-    expect(computeSectionVisibility(visibility({ status: "loading", filteredCount: 2 }))).toBe("full")
-    expect(computeSectionVisibility(visibility({ status: "loading", filteredCount: 2, collapsed: true }))).toBe(
-      "header-only",
+  test("loading with no items is hidden when autoHide is true and loading only when autoHide is false", () => {
+    expect(computeSectionVisibility(visibility({ status: "loading", filteredCount: 0, autoHide: true }))).toBe(
+      "hidden",
     )
+    expect(
+      computeSectionVisibility(visibility({ status: "loading", filteredCount: 0, autoHide: true, collapsed: true })),
+    ).toBe("hidden")
+    expect(computeSectionVisibility(visibility({ status: "loading", filteredCount: 0, autoHide: false }))).toBe(
+      "loading",
+    )
+    expect(
+      computeSectionVisibility(visibility({ status: "loading", filteredCount: 0, autoHide: false, collapsed: true })),
+    ).toBe("loading")
+  })
+
+  test("loading with existing items keeps the normal collapsed/full path", () => {
+    expect(computeSectionVisibility(visibility({ status: "loading", filteredCount: 2, autoHide: true }))).toBe("full")
+    expect(
+      computeSectionVisibility(visibility({ status: "loading", filteredCount: 2, autoHide: true, collapsed: true })),
+    ).toBe("header-only")
+    expect(computeSectionVisibility(visibility({ status: "loading", filteredCount: 2, autoHide: false }))).toBe("full")
+    expect(
+      computeSectionVisibility(visibility({ status: "loading", filteredCount: 2, autoHide: false, collapsed: true })),
+    ).toBe("header-only")
   })
 
   test("idle behaves like ready for empty lists", () => {

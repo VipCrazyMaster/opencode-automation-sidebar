@@ -1463,7 +1463,7 @@ describe("refresh spinner integration (AC-023)", () => {
   test("spinner animates during loading and returns to idle ↻ after resolve and after reject", async () => {
     const pendingResolve = deferred<AutomationInfo[]>()
     const made = makeContext({ listImpl: () => pendingResolve.promise })
-    Object.assign(made.ctx as unknown as Record<string, unknown>, { options: { autoHide: true, locale: "zh" } })
+    Object.assign(made.ctx as unknown as Record<string, unknown>, { options: { autoHide: false, locale: "zh" } })
     const cleanup = plugin.setup!(made.ctx) as () => void
     const render = made.getSlot()
     const view = await testRender(
@@ -1519,6 +1519,115 @@ describe("refresh spinner integration (AC-023)", () => {
       cleanup()
       view.renderer.destroy()
     }
+  })
+})
+
+describe("auto-hidden initial loading (flash regression)", () => {
+  test("autoHide true: pending empty list renders nothing before and after resolving []", async () => {
+    const pending = deferred<AutomationInfo[]>()
+    await withSidebar(
+      { rawOptions: { autoHide: true, locale: "zh" }, listImpl: () => pending.promise },
+      async (view, env) => {
+        expect(env.listCalls).toHaveLength(1)
+        expect(view.captureCharFrame().trim()).toBe("")
+        expect(view.renderer.root.findDescendantById("automation-sidebar.title")).toBeFalsy()
+        expect(view.captureCharFrame()).not.toContain("加载中")
+        expect(view.captureCharFrame()).not.toContain("↻")
+
+        pending.resolve([])
+        await tick(view, 5)
+        expect(view.captureCharFrame().trim()).toBe("")
+        expect(view.renderer.root.findDescendantById("automation-sidebar.title")).toBeFalsy()
+        expect(view.captureCharFrame()).not.toContain("加载中")
+        expect(env.listCalls).toHaveLength(1)
+      },
+    )
+  })
+
+  test("autoHide true: pending stays invisible and appears with the row once one active automation resolves", async () => {
+    const pending = deferred<AutomationInfo[]>()
+    await withSidebar(
+      { rawOptions: { autoHide: true, locale: "zh" }, listImpl: () => pending.promise },
+      async (view, env) => {
+        expect(env.listCalls).toHaveLength(1)
+        expect(view.captureCharFrame().trim()).toBe("")
+        expect(view.renderer.root.findDescendantById("automation-sidebar.title")).toBeFalsy()
+        expect(view.captureCharFrame()).not.toContain("加载中")
+
+        pending.resolve([makeAutomation({ id: "aut_1", name: "First task", sessionID: "ses_other" })])
+        await tick(view, 5)
+        const frame = view.captureCharFrame()
+        expect(frame).toContain("定时任务 (1)")
+        expect(frame).toContain("First task")
+        expect(frame).not.toContain("加载中")
+        expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_1")).toBeTruthy()
+        expect(env.listCalls).toHaveLength(1)
+      },
+    )
+  })
+
+  test("autoHide false: header, loading text and spinner are shown while pending, then header-only when empty", async () => {
+    const pending = deferred<AutomationInfo[]>()
+    await withSidebar(
+      { rawOptions: { autoHide: false, locale: "zh" }, listImpl: () => pending.promise },
+      async (view, env) => {
+        expect(env.listCalls).toHaveLength(1)
+        const loadingFrame = view.captureCharFrame()
+        expect(loadingFrame).toContain("定时任务 (0)")
+        expect(loadingFrame).toContain("加载中…")
+        expect(isSpinnerGlyph(loadingFrame)).toBe(true)
+        expect(view.renderer.root.findDescendantById("automation-sidebar.title")).toBeTruthy()
+        expect(view.renderer.root.findDescendantById("automation-sidebar.create")).toBeTruthy()
+        expect(view.renderer.root.findDescendantById("automation-sidebar.refresh")).toBeTruthy()
+
+        pending.resolve([])
+        await tick(view, 5)
+        const readyFrame = view.captureCharFrame()
+        expect(readyFrame).toContain("定时任务 (0)")
+        expect(readyFrame).not.toContain("加载中…")
+        expect(readyFrame).toContain("↻")
+        expect(isSpinnerGlyph(readyFrame)).toBe(false)
+        expect(view.renderer.root.findDescendantById("automation-sidebar.create")).toBeTruthy()
+        expect(env.listCalls).toHaveLength(1)
+      },
+    )
+  })
+
+  test("disabled and error hints stay visible with autoHide true when the list fails with no items", async () => {
+    await withSidebar(
+      {
+        rawOptions: { autoHide: true, locale: "zh" },
+        listImpl: async () => {
+          throw Object.assign(new Error("Automations are disabled"), { _tag: "Automation.DisabledError" })
+        },
+      },
+      async (view, env) => {
+        expect(env.listCalls).toHaveLength(1)
+        const frame = view.captureCharFrame()
+        expect(frame).toContain("定时任务 (0)")
+        expect(frame).toContain("automations: true")
+        expect(view.renderer.root.findDescendantById("automation-sidebar.title")).toBeTruthy()
+        await tick(view, 4)
+        expect(env.listCalls).toHaveLength(1)
+      },
+    )
+
+    await withSidebar(
+      {
+        rawOptions: { autoHide: true, locale: "zh" },
+        listImpl: async () => {
+          throw new Error("boom")
+        },
+      },
+      async (view, env) => {
+        expect(env.listCalls).toHaveLength(1)
+        const frame = view.captureCharFrame()
+        expect(frame).toContain("定时任务 (0)")
+        expect(frame).toContain("加载失败，点击刷新重试")
+        expect(frame).toContain("boom")
+        expect(view.renderer.root.findDescendantById("automation-sidebar.retry")).toBeTruthy()
+      },
+    )
   })
 })
 

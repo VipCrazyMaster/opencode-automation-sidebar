@@ -90,7 +90,9 @@ export function computeSectionVisibility(input: VisibilityInput): SectionRenderM
   if (!input.hasDirectory) return "hidden"
   if (input.status === "disabled") return "disabled"
   if (input.status === "error") return "error"
-  if (input.status === "loading" && input.filteredCount === 0) return "loading"
+  if (input.status === "loading" && input.filteredCount === 0) {
+    return input.autoHide ? "hidden" : "loading"
+  }
   if (input.filteredCount === 0) {
     return input.autoHide ? "hidden" : "header-only"
   }
