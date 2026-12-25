@@ -90,6 +90,21 @@ const zhStrings = {
   confirmDeleteBody: "确定要删除定时任务“{name}”吗？此操作不可撤销。",
   confirmDelete: "删除",
 
+  // Runtime settings dialog
+  settingsTitle: "定时任务设置",
+  settingAutoHide: "自动隐藏空列表",
+  settingCollapsible: "允许折叠区块",
+  settingShowDone: "显示已完成任务",
+  settingLocale: "界面语言",
+  settingLocaleZh: "中文",
+  settingLocaleEn: "English",
+  settingMaxVisibleRows: "最多显示行数",
+  settingReset: "恢复默认",
+  settingClose: "关闭",
+  settingOn: "开",
+  settingOff: "关",
+  settingImmediateHint: "修改立即生效并保存；关闭或按 Esc 不会回滚已保存的修改",
+
   // Validation errors (keys returned by validateForm)
   errorNameRequired: "名称不能为空",
   errorAtInvalid: "at 时间不能为空且必须是可解析的时间",
@@ -186,6 +201,20 @@ const enStrings: Record<StringKey, string> = {
   confirmDeleteTitle: "Confirm delete",
   confirmDeleteBody: 'Delete automation "{name}"? This cannot be undone.',
   confirmDelete: "Delete",
+
+  settingsTitle: "Automation sidebar settings",
+  settingAutoHide: "Auto-hide when empty",
+  settingCollapsible: "Collapsible section",
+  settingShowDone: "Show completed tasks",
+  settingLocale: "Language",
+  settingLocaleZh: "中文",
+  settingLocaleEn: "English",
+  settingMaxVisibleRows: "Max visible rows",
+  settingReset: "Reset",
+  settingClose: "Close",
+  settingOn: "On",
+  settingOff: "Off",
+  settingImmediateHint: "Changes apply and save immediately; closing or pressing Esc does not roll back saved changes",
 
   errorNameRequired: "Name is required",
   errorAtInvalid: "at must be a non-empty, parseable date/time",

@@ -13,14 +13,15 @@ import {
 import { effectiveCollapsed, createUiStateStore } from "../storage"
 import { t } from "../i18n"
 import { themeColor } from "../theme"
-import type { SidebarOptions } from "../options"
 import type { AutomationInfo } from "../types"
 import { openAutomationDialog, type AutomationDialogDeps } from "../dialogs/automation-dialog"
+import type { SettingsController } from "../settings-controller"
 import { leftClick } from "./click"
+import { RefreshSpinner } from "./refresh-spinner"
 
 export interface AutomationSidebarProps {
   context: Plugin.Context
-  options: SidebarOptions
+  settings: SettingsController
   sessionID?: string
 }
 
@@ -29,7 +30,7 @@ const MAX_NAME_COLS = 24
 
 export function AutomationSidebar(props: AutomationSidebarProps) {
   const ctx = props.context
-  const options = props.options
+  const opts = () => props.settings.getEffective()
 
   const sessionID = () => (typeof props.sessionID === "string" ? props.sessionID : "")
 
@@ -58,13 +59,13 @@ export function AutomationSidebar(props: AutomationSidebarProps) {
     refreshList: () => controller.refresh("mutation"),
   })
 
-  const filtered = createMemo(() => filterVisibleAutomations(state().items, { showDone: options.showDone }))
-  const selection = createMemo(() => selectVisibleRows(filtered(), options.maxVisibleRows))
-  const collapsed = () => effectiveCollapsed(uiStore.getCollapsed(), options.collapsible)
+  const filtered = createMemo(() => filterVisibleAutomations(state().items, { showDone: opts().showDone }))
+  const selection = createMemo(() => selectVisibleRows(filtered(), opts().maxVisibleRows))
+  const collapsed = () => effectiveCollapsed(uiStore.getCollapsed(), opts().collapsible)
   const mode = createMemo(() =>
     computeSectionVisibility({
       status: state().status,
-      autoHide: options.autoHide,
+      autoHide: opts().autoHide,
       collapsed: collapsed(),
       filteredCount: filtered().length,
       hasDirectory: directory().length > 0,
@@ -80,7 +81,7 @@ export function AutomationSidebar(props: AutomationSidebarProps) {
         now,
         currentSessionID,
         maxNameCols: MAX_NAME_COLS,
-        locale: options.locale,
+        locale: opts().locale,
       }),
     }))
   })
@@ -109,13 +110,13 @@ export function AutomationSidebar(props: AutomationSidebarProps) {
     void controller.refresh("header")
   }
   const toggleCollapsed = () => {
-    if (!options.collapsible) return
+    if (!opts().collapsible) return
     uiStore.setCollapsed(!uiStore.getCollapsed())
   }
 
   const dialogDeps = (): AutomationDialogDeps => ({
     ctx,
-    locale: options.locale,
+    getOptions: () => props.settings.getEffective(),
     directory: directory(),
     currentSessionID: sessionID() || undefined,
     api: api(),
@@ -134,7 +135,7 @@ export function AutomationSidebar(props: AutomationSidebarProps) {
     <Show when={mode() !== "hidden"}>
       <box flexDirection="column" flexShrink={0} gap={0}>
         <box flexDirection="row" flexShrink={0} gap={1}>
-          <Show when={options.collapsible}>
+          <Show when={opts().collapsible}>
             <text
               id="automation-sidebar.toggle"
               selectable={false}
@@ -150,17 +151,15 @@ export function AutomationSidebar(props: AutomationSidebarProps) {
             onMouseUp={(event) => leftClick(event, refreshHeader)}
             fg={themeColor(ctx.theme, "base")}
           >
-            {`${t(options.locale, "sectionTitle")} (${filtered().length})`}
+            {`${t(opts().locale, "sectionTitle")} (${filtered().length})`}
           </text>
           <box flexGrow={1} />
-          <text
+          <RefreshSpinner
             id="automation-sidebar.refresh"
-            selectable={false}
-            onMouseUp={(event) => leftClick(event, refreshManual)}
+            active={() => state().status === "loading"}
             fg={themeColor(ctx.theme, "muted")}
-          >
-            ↻
-          </text>
+            onMouseUp={(event) => leftClick(event, refreshManual)}
+          />
           <text
             id="automation-sidebar.create"
             selectable={false}
@@ -172,12 +171,12 @@ export function AutomationSidebar(props: AutomationSidebarProps) {
         </box>
 
         <Show when={mode() === "loading"}>
-          <text fg={themeColor(ctx.theme, "muted")}>{t(options.locale, "loading")}</text>
+          <text fg={themeColor(ctx.theme, "muted")}>{t(opts().locale, "loading")}</text>
         </Show>
 
         <Show when={mode() === "disabled"}>
           <text wrapMode="word" fg={themeColor(ctx.theme, "warning")}>
-            {t(options.locale, "disabledHint")}
+            {t(opts().locale, "disabledHint")}
           </text>
         </Show>
 
@@ -189,7 +188,7 @@ export function AutomationSidebar(props: AutomationSidebarProps) {
             onMouseUp={(event) => leftClick(event, refreshManual)}
             fg={themeColor(ctx.theme, "error")}
           >
-            {t(options.locale, "loadError")}
+            {t(opts().locale, "loadError")}
           </text>
           <Show when={state().errorMessage}>
             <text wrapMode="word" fg={themeColor(ctx.theme, "muted")}>
@@ -218,7 +217,7 @@ export function AutomationSidebar(props: AutomationSidebarProps) {
           </For>
           <Show when={selection().hiddenCount > 0}>
             <text fg={themeColor(ctx.theme, "muted")}>
-              {t(options.locale, "moreItems", { count: selection().hiddenCount })}
+              {t(opts().locale, "moreItems", { count: selection().hiddenCount })}
             </text>
           </Show>
         </Show>

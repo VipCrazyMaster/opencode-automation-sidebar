@@ -9,6 +9,10 @@ import type { AutomationInfo } from "../src/types"
 import { createAutomationApi } from "../src/api"
 import { closeActiveAutomationDialog, openAutomationDialog } from "../src/dialogs/automation-dialog"
 import { deferred, makeAutomation } from "./helpers"
+import { parseOptions } from "../src/options"
+import { AutomationSidebar } from "../src/components/sidebar"
+import { createSettingsController, type SettingsController } from "../src/settings-controller"
+import { SPINNER_FRAMES } from "../src/components/refresh-spinner"
 
 const { default: plugin } = await import("../tui")
 
@@ -40,6 +44,7 @@ interface FakeEnv {
   layers: LayerEntry[]
   storageCalls: Array<{ key: string; initial: unknown }>
   storageMutations: Array<Record<string, unknown>>
+  persisted: Map<string, Record<string, unknown>>
 }
 
 function makeContext(
@@ -76,6 +81,7 @@ function makeContext(
     layers: [],
     storageCalls: [],
     storageMutations: [],
+    persisted: new Map(),
   }
   const directory = opts.sessionDirectory
     ? "fallbackDirectory" in opts
@@ -123,17 +129,20 @@ function makeContext(
     storage: {
       store(key: string, options: { readonly initial: Record<string, unknown> }) {
         env.storageCalls.push({ key, initial: options.initial })
-        const [state, setState] = createStore<Record<string, unknown>>({
+        const seeded = env.persisted.get(key) ?? {
           ...options.initial,
           ...(opts.storageInitial ?? {}),
-        })
+        }
+        const [state, setState] = createStore<Record<string, unknown>>({ ...seeded })
         const mutate = (mutation: (draft: Record<string, unknown>) => void) => {
           setState(
             produce((draft) => {
               mutation(draft as Record<string, unknown>)
             }),
           )
-          env.storageMutations.push({ ...state })
+          const snapshot = { ...state }
+          env.persisted.set(key, snapshot)
+          env.storageMutations.push(snapshot)
           return Promise.resolve()
         }
         return [state, mutate] as const
@@ -294,6 +303,8 @@ async function renderLatestDialog(env: FakeEnv, index: number, width = 96, heigh
 }
 
 interface TestCommand {
+  id?: string
+  title?: string
   bind?: string | false
   enabled?: boolean | (() => boolean)
   run: (input?: string, event?: unknown) => unknown
@@ -326,6 +337,36 @@ function makeKeyEvent(): TestKeyEvent {
   }
 }
 
+function modalLayerEntries(env: FakeEnv): LayerEntry[] {
+  return env.layers.filter((entry) => readLayer(entry).mode === "modal")
+}
+
+function findSettingsCommand(env: FakeEnv): { entry: LayerEntry; command: TestCommand } | undefined {
+  for (const entry of env.layers) {
+    const layer = readLayer(entry)
+    if (layer.mode !== "global") continue
+    const command = (layer.commands ?? []).find((item) => item.id === "local.sidebar.automation.settings")
+    if (command) return { entry, command }
+  }
+  return undefined
+}
+
+/** Simulates the host invoking a registered command by id (respects layer/command enabled). */
+function runCommand(env: FakeEnv, id: string): boolean {
+  for (const entry of env.layers) {
+    if (entry.disposed) continue
+    const layer = readLayer(entry)
+    if ((layer.mode ?? "base") !== "global" && layer.mode !== "modal" && layer.mode !== "base") continue
+    if (!layerEnabled(layer)) continue
+    for (const command of layer.commands ?? []) {
+      if (command.id !== id || !commandEnabled(command)) continue
+      command.run()
+      return true
+    }
+  }
+  return false
+}
+
 function layerBindings(env: FakeEnv): string[] {
   const binds: string[] = []
   for (const entry of env.layers) {
@@ -354,7 +395,9 @@ function dispatchKey(env: FakeEnv, bind: string): TestKeyEvent {
     const layer = readLayer(entry)
     if (layer.mode !== "modal" || !layerEnabled(layer)) continue
     for (const command of layer.commands ?? []) {
-      if (command.bind !== bind || !commandEnabled(command)) continue
+      if (!commandEnabled(command)) continue
+      const binds = typeof command.bind === "string" ? command.bind.split(",") : []
+      if (!binds.includes(bind)) continue
       command.run(undefined, event)
     }
   }
@@ -518,7 +561,9 @@ describe("AutomationSidebar component", () => {
     try {
       await tick(view, 4)
       expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_1")).toBeTruthy()
-      expect(made.env.storageCalls[0]).toEqual({ key: "local.sidebar.automation.ui.v1", initial: { collapsed: false } })
+      expect(
+        made.env.storageCalls.find((call) => call.key === "local.sidebar.automation.ui.v1"),
+      ).toEqual({ key: "local.sidebar.automation.ui.v1", initial: { collapsed: false } })
       await click(view, "automation-sidebar.toggle")
       expect(made.env.listCalls).toHaveLength(1)
       expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_1")).toBeFalsy()
@@ -827,7 +872,7 @@ describe("dialog handle ownership", () => {
     const runner = { run: async () => ({ ok: false }), isLocked: () => false }
     const deps = {
       ctx: made.ctx,
-      locale: "zh" as const,
+      getOptions: () => parseOptions({}),
       directory: "/proj",
       currentSessionID: "ses_1",
       api,
@@ -900,7 +945,7 @@ describe("keymap layer gating and cleanup (P1-1)", () => {
       await tick(sidebar, 4)
       await click(sidebar, "automation-sidebar.row.aut_1")
       dialog = await renderLatestDialog(made.env, 0)
-      const oldEscape = made.env.layers[0]
+      const oldEscape = modalLayerEntries(made.env)[0]
       expect(oldEscape).toBeTruthy()
 
       await click(dialog, "automation-detail.edit")
@@ -952,7 +997,7 @@ describe("keymap layer gating and cleanup (P1-1)", () => {
       // A fresh edit form is active again and submits through Ctrl+Enter.
       await click(dialog, "automation-detail.edit")
       await tick(dialog, 2)
-      const freshForm = made.env.layers.filter((entry) => entry !== staleEntry && entry !== oldEscape).at(-1)
+      const freshForm = modalLayerEntries(made.env).filter((entry) => entry !== staleEntry && entry !== oldEscape).at(-1)
       expect(freshForm).toBeTruthy()
       if (!freshForm) throw new Error("fresh form layer not registered")
       expect(freshForm.disposed).toBe(false)
@@ -1004,8 +1049,8 @@ describe("keymap layer gating and cleanup (P1-1)", () => {
       await tick(sidebar, 4)
       await click(sidebar, "automation-sidebar.row.aut_1")
       dialog = await renderLatestDialog(made.env, 0)
-      expect(made.env.layers).toHaveLength(1)
-      const escapeEntry = made.env.layers[0]
+      expect(modalLayerEntries(made.env)).toHaveLength(1)
+      const escapeEntry = modalLayerEntries(made.env)[0]
       expect(escapeEntry.disposed).toBe(false)
       expect(layerEnabled(readLayer(escapeEntry))).toBe(true)
 
@@ -1013,7 +1058,7 @@ describe("keymap layer gating and cleanup (P1-1)", () => {
       const formEntry = findFormLayer(made.env)
       expect(formEntry).toBeTruthy()
       if (!formEntry) throw new Error("form layer not registered")
-      expect(made.env.layers).toHaveLength(2)
+      expect(modalLayerEntries(made.env)).toHaveLength(2)
       expect(formEntry.disposed).toBe(false)
       expect(layerEnabled(readLayer(formEntry))).toBe(true)
 
@@ -1028,12 +1073,12 @@ describe("keymap layer gating and cleanup (P1-1)", () => {
       expect(made.env.dialogClears).toBe(1)
       expect(escapeEntry.disposed).toBe(true)
       expect(layerEnabled(readLayer(escapeEntry))).toBe(false)
-      expect(made.env.layers.every((entry) => entry.disposed)).toBe(true)
+      expect(modalLayerEntries(made.env).every((entry) => entry.disposed)).toBe(true)
 
       await click(sidebar, "automation-sidebar.row.aut_1")
       reopened = await renderLatestDialog(made.env, 1)
-      expect(made.env.layers).toHaveLength(3)
-      const newEscape = made.env.layers[2]
+      expect(modalLayerEntries(made.env)).toHaveLength(3)
+      const newEscape = modalLayerEntries(made.env)[2]
       expect(newEscape.disposed).toBe(false)
       expect(layerEnabled(readLayer(newEscape))).toBe(true)
       // Stale layers stay disposed/disabled after reopen.
@@ -1142,6 +1187,334 @@ describe("directory tracking (P1-2)", () => {
 
       await tick(view, 6)
       expect(made.env.listCalls).toHaveLength(1)
+    } finally {
+      cleanup()
+      view.renderer.destroy()
+    }
+  })
+})
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+const isSpinnerGlyph = (frame: string) => (SPINNER_FRAMES as readonly string[]).some((glyph) => frame.includes(glyph))
+
+async function withSettingsSidebar(
+  opts: {
+    rawOptions?: Record<string, unknown>
+    listImpl?: (input: { directory: string }) => Promise<AutomationInfo[]>
+  },
+  check: (view: TestRendererSetup, env: FakeEnv, controller: SettingsController) => Promise<void>,
+) {
+  const made = makeContext({ listImpl: opts.listImpl })
+  Object.assign(made.ctx as unknown as Record<string, unknown>, { options: opts.rawOptions ?? {} })
+  const controller = createSettingsController({
+    storage: made.ctx.storage,
+    baseOptions: parseOptions(opts.rawOptions ?? {}),
+  })
+  const view = await testRender(
+    () => <AutomationSidebar context={made.ctx} settings={controller} sessionID="ses_1" />,
+    { width: 42, height: 20 },
+  )
+  try {
+    await tick(view, 4)
+    await check(view, made.env, controller)
+  } finally {
+    controller.dispose()
+    view.renderer.destroy()
+  }
+}
+
+describe("runtime settings propagation (REQ-015)", () => {
+  test("autoHide and showDone update the sidebar immediately with zero extra list calls", async () => {
+    const items = [
+      makeAutomation({ id: "done_1", name: "Done one", sessionID: "ses_other", status: "done", nextDueAt: undefined }),
+      makeAutomation({ id: "done_2", name: "Done two", sessionID: "ses_other", status: "done", nextDueAt: undefined }),
+    ]
+    await withSettingsSidebar(
+      { rawOptions: { autoHide: true, showDone: false, collapsible: true }, listImpl: async () => items },
+      async (view, env, controller) => {
+        expect(env.listCalls).toHaveLength(1)
+        expect(view.captureCharFrame().trim()).toBe("")
+        expect(view.renderer.root.findDescendantById("automation-sidebar.title")).toBeFalsy()
+
+        controller.toggleBoolean("autoHide")
+        await tick(view, 3)
+        expect(view.captureCharFrame()).toContain("定时任务 (0)")
+        expect(view.renderer.root.findDescendantById("automation-sidebar.create")).toBeTruthy()
+        expect(env.listCalls).toHaveLength(1)
+
+        controller.toggleBoolean("showDone")
+        await tick(view, 3)
+        const withDone = view.captureCharFrame()
+        expect(withDone).toContain("定时任务 (2)")
+        expect(view.renderer.root.findDescendantById("automation-sidebar.row.done_1")).toBeTruthy()
+        expect(view.renderer.root.findDescendantById("automation-sidebar.row.done_2")).toBeTruthy()
+        expect(env.listCalls).toHaveLength(1)
+
+        controller.toggleBoolean("showDone")
+        await tick(view, 3)
+        expect(view.captureCharFrame()).toContain("定时任务 (0)")
+        expect(view.renderer.root.findDescendantById("automation-sidebar.row.done_1")).toBeFalsy()
+        expect(env.listCalls).toHaveLength(1)
+
+        controller.toggleBoolean("autoHide")
+        await tick(view, 3)
+        expect(view.captureCharFrame().trim()).toBe("")
+        expect(env.listCalls).toHaveLength(1)
+      },
+    )
+  })
+
+  test("maxVisibleRows and locale update rows, remaining count and labels with zero extra list calls", async () => {
+    const items = Array.from({ length: 5 }, (_, index) =>
+      makeAutomation({ id: `aut_${index + 1}`, name: `Task ${index + 1}`, sessionID: "ses_other" }),
+    )
+    await withSettingsSidebar(
+      { rawOptions: { autoHide: true, maxVisibleRows: 8, locale: "zh" }, listImpl: async () => items },
+      async (view, env, controller) => {
+        expect(env.listCalls).toHaveLength(1)
+        expect(view.captureCharFrame()).toContain("定时任务 (5)")
+        for (let i = 1; i <= 5; i++) {
+          expect(view.renderer.root.findDescendantById(`automation-sidebar.row.aut_${i}`)).toBeTruthy()
+        }
+        expect(view.captureCharFrame()).not.toContain("还有")
+
+        controller.setMaxVisibleRows(2)
+        await tick(view, 3)
+        expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_1")).toBeTruthy()
+        expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_2")).toBeTruthy()
+        expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_3")).toBeFalsy()
+        expect(view.captureCharFrame()).toContain("还有 3 项未显示")
+        expect(env.listCalls).toHaveLength(1)
+
+        controller.stepMaxVisibleRows(1)
+        await tick(view, 3)
+        expect(view.captureCharFrame()).toContain("还有 2 项未显示")
+        expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_3")).toBeTruthy()
+        expect(env.listCalls).toHaveLength(1)
+
+        controller.setLocale("en")
+        await tick(view, 3)
+        expect(view.captureCharFrame()).toContain("Automations (5)")
+        expect(view.captureCharFrame()).toContain("2 more hidden")
+        expect(env.listCalls).toHaveLength(1)
+      },
+    )
+  })
+
+  test("locale switch updates the header and an already-open detail/form dialog (AC-021)", async () => {
+    const item = makeAutomation({ id: "aut_1", name: "Daily triage", sessionID: "ses_other" })
+    const made = makeContext({ listImpl: async () => [item] })
+    Object.assign(made.ctx as unknown as Record<string, unknown>, { options: { locale: "zh", autoHide: true } })
+    const controller = createSettingsController({
+      storage: made.ctx.storage,
+      baseOptions: parseOptions({ locale: "zh", autoHide: true }),
+    })
+    const sidebar = await testRender(
+      () => <AutomationSidebar context={made.ctx} settings={controller} sessionID="ses_1" />,
+      { width: 42, height: 16 },
+    )
+    let detail: TestRendererSetup | undefined
+    let form: TestRendererSetup | undefined
+    try {
+      await tick(sidebar, 4)
+      expect(sidebar.captureCharFrame()).toContain("定时任务 (1)")
+      await click(sidebar, "automation-sidebar.row.aut_1")
+      detail = await renderLatestDialog(made.env, 0)
+      expect(detail.captureCharFrame()).toContain("任务详情")
+      expect(detail.captureCharFrame()).toContain("暂停")
+
+      controller.setLocale("en")
+      await tick(sidebar, 3)
+      await tick(detail, 4)
+      expect(sidebar.captureCharFrame()).toContain("Automations (1)")
+      const enDetail = detail.captureCharFrame()
+      expect(enDetail).toContain("Automation")
+      expect(enDetail).toContain("Pause")
+      expect(enDetail).toContain("Resume")
+      expect(enDetail).not.toContain("任务详情")
+      expect(made.env.listCalls).toHaveLength(1)
+
+      // Open create form; its labels follow locale changes live too.
+      await click(sidebar, "automation-sidebar.create")
+      form = await renderLatestDialog(made.env, 1)
+      expect(form.captureCharFrame()).toContain("New automation")
+      controller.setLocale("zh")
+      await tick(form, 4)
+      expect(form.captureCharFrame()).toContain("新建定时任务")
+      expect(form.captureCharFrame()).not.toContain("New automation")
+      controller.setLocale("en")
+      await tick(form, 4)
+      expect(form.captureCharFrame()).toContain("New automation")
+      expect(form.captureCharFrame()).toContain("Save")
+      expect(made.env.listCalls).toHaveLength(1)
+    } finally {
+      controller.dispose()
+      form?.renderer.destroy()
+      detail?.renderer.destroy()
+      sidebar.renderer.destroy()
+    }
+  })
+
+  test("collapsible false→true restores the persisted collapsed value without extra list calls", async () => {
+    const item = makeAutomation({ id: "aut_1", name: "Daily triage", sessionID: "ses_other" })
+    await withSettingsSidebar(
+      { rawOptions: { autoHide: true, collapsible: true }, listImpl: async () => [item] },
+      async (view, env, controller) => {
+        expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_1")).toBeTruthy()
+        await click(view, "automation-sidebar.toggle")
+        expect(env.listCalls).toHaveLength(1)
+        expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_1")).toBeFalsy()
+        expect(env.persisted.get("local.sidebar.automation.ui.v1")).toEqual({ collapsed: true })
+
+        // Disabling collapsible forces the expanded view and hides the chevron.
+        controller.toggleBoolean("collapsible")
+        await tick(view, 3)
+        expect(view.renderer.root.findDescendantById("automation-sidebar.toggle")).toBeFalsy()
+        expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_1")).toBeTruthy()
+        expect(env.listCalls).toHaveLength(1)
+        expect(env.persisted.get("local.sidebar.automation.ui.v1")).toEqual({ collapsed: true })
+
+        // Re-enabling restores the persisted collapsed:true state.
+        controller.toggleBoolean("collapsible")
+        await tick(view, 3)
+        expect(view.renderer.root.findDescendantById("automation-sidebar.toggle")).toBeTruthy()
+        expect(view.renderer.root.findDescendantById("automation-sidebar.row.aut_1")).toBeFalsy()
+        expect(env.listCalls).toHaveLength(1)
+      },
+    )
+  })
+
+  test("settings overrides persist across sidebar/controller remount", async () => {
+    const made = makeContext({ listImpl: async () => [] })
+    Object.assign(made.ctx as unknown as Record<string, unknown>, { options: { autoHide: true } })
+    const baseOptions = parseOptions({ autoHide: true })
+    const first = createSettingsController({ storage: made.ctx.storage, baseOptions })
+    const view1 = await testRender(
+      () => <AutomationSidebar context={made.ctx} settings={first} sessionID="ses_1" />,
+      { width: 42, height: 12 },
+    )
+    try {
+      await tick(view1, 4)
+      expect(view1.captureCharFrame().trim()).toBe("")
+      first.toggleBoolean("autoHide")
+      await tick(view1, 3)
+      expect(view1.captureCharFrame()).toContain("定时任务 (0)")
+    } finally {
+      first.dispose()
+      view1.renderer.destroy()
+    }
+    expect(made.env.storageMutations.at(-1)).toEqual({ autoHide: false })
+
+    const second = createSettingsController({ storage: made.ctx.storage, baseOptions })
+    const view2 = await testRender(
+      () => <AutomationSidebar context={made.ctx} settings={second} sessionID="ses_1" />,
+      { width: 42, height: 12 },
+    )
+    try {
+      await tick(view2, 4)
+      expect(second.getOverrides()).toEqual({ autoHide: false })
+      expect(view2.captureCharFrame()).toContain("定时任务 (0)")
+      expect(view2.renderer.root.findDescendantById("automation-sidebar.create")).toBeTruthy()
+    } finally {
+      second.dispose()
+      view2.renderer.destroy()
+    }
+  })
+
+  test("settings command opens Settings from the hidden state and toggling autoHide reveals the sidebar with zero extra list calls", async () => {
+    const made = makeContext({ listImpl: async () => [] })
+    Object.assign(made.ctx as unknown as Record<string, unknown>, { options: { autoHide: true, locale: "zh" } })
+    const cleanup = plugin.setup!(made.ctx) as () => void
+    const render = made.getSlot()
+    const sidebar = await testRender(
+      () => createComponent(render as (input: { sessionID: string }) => never, { sessionID: "ses_1" }),
+      { width: 42, height: 12 },
+    )
+    let settingsDialog: TestRendererSetup | undefined
+    try {
+      await tick(sidebar, 4)
+      expect(made.env.listCalls).toHaveLength(1)
+      expect(sidebar.captureCharFrame().trim()).toBe("")
+      expect(findSettingsCommand(made.env)).toBeTruthy()
+      expect(runCommand(made.env, "local.sidebar.automation.settings")).toBe(true)
+      expect(made.env.dialogShows).toHaveLength(1)
+      expect(made.env.listCalls).toHaveLength(1)
+      settingsDialog = await renderLatestDialog(made.env, 0)
+      expect(settingsDialog.captureCharFrame()).toContain("定时任务设置")
+
+      await click(settingsDialog, "automation-settings.autoHide")
+      await tick(sidebar, 3)
+      expect(sidebar.captureCharFrame()).toContain("定时任务 (0)")
+      expect(sidebar.renderer.root.findDescendantById("automation-sidebar.create")).toBeTruthy()
+      expect(made.env.listCalls).toHaveLength(1)
+      await click(settingsDialog, "automation-settings.close")
+      expect(made.env.dialogClears).toBe(1)
+      expect(sidebar.captureCharFrame()).toContain("定时任务 (0)")
+      expect(made.env.listCalls).toHaveLength(1)
+    } finally {
+      cleanup()
+      settingsDialog?.renderer.destroy()
+      sidebar.renderer.destroy()
+    }
+  })
+})
+
+describe("refresh spinner integration (AC-023)", () => {
+  test("spinner animates during loading and returns to idle ↻ after resolve and after reject", async () => {
+    const pendingResolve = deferred<AutomationInfo[]>()
+    const made = makeContext({ listImpl: () => pendingResolve.promise })
+    Object.assign(made.ctx as unknown as Record<string, unknown>, { options: { autoHide: true, locale: "zh" } })
+    const cleanup = plugin.setup!(made.ctx) as () => void
+    const render = made.getSlot()
+    const view = await testRender(
+      () => createComponent(render as (input: { sessionID: string }) => never, { sessionID: "ses_1" }),
+      { width: 42, height: 12 },
+    )
+    try {
+      await tick(view, 2)
+      expect(made.env.listCalls).toHaveLength(1)
+      const firstFrame = view.captureCharFrame()
+      expect(isSpinnerGlyph(firstFrame)).toBe(true)
+      expect(firstFrame).not.toContain("↻")
+
+      await sleep(130)
+      await tick(view, 2)
+      const laterFrame = view.captureCharFrame()
+      expect(isSpinnerGlyph(laterFrame)).toBe(true)
+      const glyphAfter = (SPINNER_FRAMES as readonly string[]).find((glyph) => laterFrame.includes(glyph))
+      const glyphBefore = (SPINNER_FRAMES as readonly string[]).find((glyph) => firstFrame.includes(glyph))
+      expect(glyphAfter).not.toBe(glyphBefore)
+
+      pendingResolve.resolve([makeAutomation({ id: "aut_1", name: "Loaded task", sessionID: "ses_other" })])
+      await tick(view, 6)
+      expect(view.captureCharFrame()).toContain("↻")
+      expect(view.captureCharFrame()).toContain("Loaded task")
+      expect(isSpinnerGlyph(view.captureCharFrame())).toBe(false)
+      await sleep(140)
+      await tick(view, 2)
+      expect(view.captureCharFrame()).toContain("↻")
+      expect(isSpinnerGlyph(view.captureCharFrame())).toBe(false)
+      expect(made.env.listCalls).toHaveLength(1)
+
+      // Error path: manual refresh rejects; spinner animates then returns to idle ↻.
+      const pendingReject = deferred<AutomationInfo[]>()
+      made.env.listImpl = () => pendingReject.promise
+      await click(view, "automation-sidebar.refresh")
+      expect(made.env.listCalls).toHaveLength(2)
+      await sleep(130)
+      await tick(view, 2)
+      expect(isSpinnerGlyph(view.captureCharFrame())).toBe(true)
+      pendingReject.reject(new Error("boom"))
+      await tick(view, 6)
+      const errorFrame = view.captureCharFrame()
+      expect(errorFrame).toContain("加载失败")
+      expect(errorFrame).toContain("↻")
+      expect(isSpinnerGlyph(errorFrame)).toBe(false)
+      await sleep(140)
+      await tick(view, 2)
+      expect(view.captureCharFrame()).toContain("↻")
+      expect(isSpinnerGlyph(view.captureCharFrame())).toBe(false)
+      expect(made.env.listCalls).toHaveLength(2)
     } finally {
       cleanup()
       view.renderer.destroy()

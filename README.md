@@ -10,9 +10,10 @@ OpenCode 2.x 的 TUI 侧栏插件（插件 id：`local.sidebar.automation`），
 - 详情 Dialog：点击任一行打开，展示完整字段（全名不截断、id、目录、触发器、时区、动作、到期时间、超时、运行次数、上次运行、上次结果、运行中、截断的最近输出），提供 `暂停 / 恢复 / 立即运行 / 编辑 / 删除` 与 `查看完整输出` 切换。
 - 生命周期操作：每个 automation 独立 in-flight 锁防重复点击；按钮按状态禁用（`pause` 仅 active 且未运行；`resume` 仅 paused 且未运行；`run` 仅在运行中/忙碌时禁用，非 timer 或 inactive 由服务端拒绝并弹 error toast；`delete/edit` 忙碌时禁用）；操作中显示 `⟳ 执行中…` / `⟳ Running…`。
 - 创建 / 编辑表单：支持 `at | every | cron` 触发器 × `prompt | shell` 动作，可选 `expires` / `timeout`；客户端字段级校验 + 服务端错误 toast；`event` 触发与 `code` 动作不提供新建/编辑入口（表单常驻说明 HTTP 限制），已有条目仍可查看并执行生命周期操作。
-- 无后台轮询：仅在挂载时、项目目录变化时（切换到新目录立即清空旧项目行并丢弃迟到响应）、点击 `↻` / 区块标题、每次 mutation 成功后刷新；并发触发合并，任意时刻最多 1 个 in-flight 请求 + 至多 1 次尾随刷新；过期响应丢弃；卸载时 `dispose()` 立即结束等待且不再写状态。
-- 自动隐藏与折叠：`autoHide`（默认 `true`）在无可见任务时隐藏整个区块；`collapsible`（默认 `true`）折叠状态持久化；全部 options 经 `parseOptions` 逐字段校验并回退默认值。
-- 双语：默认 `zh`，`locale: 'en'` 切换英文。
+- 无后台轮询：仅在挂载时、项目目录变化时（切换到新目录立即清空旧项目行并丢弃迟到响应）、点击 `↻` / 区块标题、每次 mutation 成功后刷新；并发触发合并，任意时刻最多 1 个活跃 in-flight 请求 + 至多 1 次尾随刷新；过期响应丢弃；卸载时 `dispose()` 立即结束等待且不再写状态。列表刷新进行中时，刷新控件显示 100ms/帧的动画 spinner，刷新结束或卸载即清理定时器并回到静态 `↻`（整个插件仅允许这一处 UI 动画定时器，空闲时零定时器）。
+- 运行时设置：注册唯一的全局 slash/palette 命令 `/automation-sidebar`（别名 `/auto-sidebar`，无默认快捷键），打开 Settings Dialog 即时切换 `autoHide` / `collapsible` / `showDone` / `locale` / `maxVisibleRows`（1–50 步进）或恢复默认；修改即时生效、即时持久化并覆盖 `cli.json` options，不触发额外 `list` 调用，不写 `cli.json` 或任何磁盘文件。
+- 自动隐藏与折叠：`autoHide`（默认 `true`）在无可见任务时隐藏整个区块；`collapsible`（默认 `true`）折叠状态持久化；全部 options 经 `parseOptions` 逐字段校验并回退默认值，运行时 overrides 逐字段覆盖。
+- 双语：默认 `zh`，`locale: 'en'` 切换英文；Settings 中可运行时切换并立即更新侧栏与已打开 Dialog 文案。
 - 主题：仅使用 `context.theme` token（`text.base/muted/faint`、`text.feedback.{error,warning,success,info}.base`）。
 
 ## 构建与验证
@@ -31,10 +32,16 @@ bun run build        # 产出 dist/tui.tsx（已编译 JSX，插件 id 校验）
 
 ```sh
 rg -n 'opencode\.db|fetch\(|setInterval|setTimeout|child_process|Bun\.spawn|Bun\.\$|eval\(|new Function' src tui.tsx
+# 说明：`setInterval` 仅允许命中 src/components/refresh-spinner.tsx（唯一的刷新 spinner 动画，100ms，刷新结束/卸载即 clearInterval）；
+# 其余模式（以及除该文件外的 setInterval）必须零命中；`setTimeout`、轮询/后台定时器全部禁止。
 rg -n 'console\.(log|info|warn|error|debug)' src tui.tsx
 rg -n 'minLength|<button' src
-rg -n 'storage\.store' src   # 仅允许出现在 src/storage.ts
+rg -n 'storage\.store' src   # 仅允许出现在 src/storage.ts 与 src/settings-controller.ts
+rg -n 'keymap\.layer' src    # 仅允许出现在 Dialog modal 层辅助（src/dialogs/focus.ts）与 src/settings-command.ts
+rg -n 'node:fs|from ["\']fs["\']|Bun\.file|Bun\.write' src tui.tsx
 ```
+
+附加约束：`confirmDelete` 不出现在 Settings 的写入/展示路径；Settings 只持久化白名单字段。
 
 ## 注册到 OpenCode（`~/.config/opencode/cli.json`）
 
@@ -57,19 +64,28 @@ rg -n 'storage\.store' src   # 仅允许出现在 src/storage.ts
 
 | 选项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `autoHide` | boolean | `true` | 可见列表为空时（例如仅存在 `done` 且 `showDone:false`）隐藏整个区块；`false` 时保留紧凑标题行（显示计数 `0` 与 `＋`）。`disabled`/`error` 状态优先于 `autoHide`，不会被隐藏。 |
-| `collapsible` | boolean | `true` | 是否显示折叠箭头；`false` 时忽略已持久化的 `collapsed:true` 并强制展开。 |
-| `showDone` | boolean | `false` | 是否列出 `done` 任务。v1 **仅由 options 控制**：不提供运行时开关、不写入 storage，修改后需重启 TUI。 |
-| `maxVisibleRows` | number | `8` | 列表最多显示行数（必须是 1–50 的整数，否则回退 `8`）；超出部分显示 `还有 N 项未显示` / `N more hidden`。 |
-| `locale` | `'zh' \| 'en'` | `'zh'` | UI 语言；其他值回退 `zh`。 |
-| `confirmDelete` | boolean | `true` | 按规格解析并回退默认；但受 **SEC-003** 约束，v1 删除 UI **始终**弹出确认视图并显示完整任务名，该选项当前不豁免确认。 |
+| `autoHide` | boolean | `true` | 可见列表为空时（例如仅存在 `done` 且 `showDone:false`）隐藏整个区块；`false` 时保留紧凑标题行（显示计数 `0` 与 `＋`）。`disabled`/`error` 状态优先于 `autoHide`，不会被隐藏。可在 Settings 运行时覆盖。 |
+| `collapsible` | boolean | `true` | 是否显示折叠箭头；`false` 时忽略已持久化的 `collapsed:true` 并强制展开；重新设为 `true` 时恢复已持久化的折叠值。可在 Settings 运行时覆盖。 |
+| `showDone` | boolean | `false` | 是否列出 `done` 任务。可在 Settings 运行时开关并立即持久化覆盖（无需重启）；Reset 后恢复本项 options/默认值。 |
+| `maxVisibleRows` | number | `8` | 列表最多显示行数（`cli.json`/校验要求 1–50 的整数，否则回退 `8`）；Settings 步进器与键盘 ←/→ 在 1–50 间 clamp；超出部分显示 `还有 N 项未显示` / `N more hidden`。可在 Settings 运行时覆盖。 |
+| `locale` | `'zh' \| 'en'` | `'zh'` | UI 语言；其他值回退 `zh`。可在 Settings 运行时覆盖。 |
+| `confirmDelete` | boolean | `true` | 按规格解析并回退默认；但受 **SEC-003** 约束，删除 UI **始终**弹出确认视图并显示完整任务名，该选项不豁免确认，也**不**出现在 Settings 中、不在运行时覆盖白名单内。 |
+
+> `cli.json` 中的 `options` 只是**默认值**；`autoHide`、`collapsible`、`showDone`、`locale`、`maxVisibleRows` 五项可被运行时 Settings 持久化的 overrides（storage key `local.sidebar.automation.settings.v1`）逐字段覆盖。Reset 清空 overrides（写入 `{}`）即恢复 `cli.json`/默认值。
 
 ## 使用说明
 
-- **首次创建任务**：`autoHide` 默认 `true`，项目没有任何可见任务时侧栏不会显示“定时任务”区块，也就没有 `＋` 按钮（规格明确不提供空态入口或快捷键）。首次创建请任选其一：
+- **首次创建任务**：`autoHide` 默认 `true`，项目没有任何可见任务时侧栏不会显示“定时任务”区块，也就没有 `＋` 按钮（插件不提供空态创建入口或快捷键；唯一注册的全局命令是设置命令，它不创建任务）。首次创建请任选其一：
   1. 在会话中使用内置 `/automation` 命令或 Agent 工具（`automation_create`）创建任务，然后点击侧栏 `↻` 或重新进入会话即可看到列表；
-  2. 临时将注册 options 设为 `{ "autoHide": false }` 并重启 TUI，侧栏会显示 `定时任务 (0)` 标题与 `＋` 按钮，通过表单创建第一条任务；之后可恢复 `autoHide: true`。
-- **刷新**：挂载时自动刷新 1 次；点击 `↻` 或区块标题触发手动刷新；任何 mutation 成功后无条件恰好刷新 1 次（即使 Dialog 在此期间已关闭）。不订阅事件、不轮询、不使用定时器。
+  2. 运行 `/automation-sidebar`（或 `/auto-sidebar`）打开 Settings，关闭“自动隐藏空列表”（`autoHide` → `关`）并关闭 Settings：侧栏立即显示 `定时任务 (0)` 标题与 `＋` 按钮，通过表单创建第一条任务；之后可在 Settings 中重新开启 `autoHide`。也可在 `cli.json` 中设置 `{ "autoHide": false }` 后重启 TUI。
+- **刷新**：挂载时自动刷新 1 次；点击 `↻` 或区块标题触发手动刷新；任何 mutation 成功后无条件恰好刷新 1 次（即使 Dialog 在此期间已关闭）。不订阅事件、不轮询。刷新进行中 `↻` 变为旋转 spinner（10 fps），刷新 settle（ready / error / disabled）或离开页面后立即停止并恢复静态 `↻`；空闲时不存在动画定时器。
+- **运行时设置（`/automation-sidebar` / `/auto-sidebar`）**：命令全局注册一次，即使侧栏因 `autoHide` 隐藏、未挂载或无会话/目录也可用（不触发任何 `list` 请求、无创建任务入口、无默认快捷键）。在命令面板（palette）中标题固定为 `Automation sidebar settings / 定时任务设置`，`run` 打开 Settings Dialog：
+  - 控件：`autoHide`、`collapsible`、`showDone` 开关；`locale`（中文 / English）切换；`maxVisibleRows` 步进器 `[ − ] N [ + ]`（1–50，边界置灰且不写入）；`恢复默认`（Reset）；`关闭`（Close）。**不显示** `confirmDelete`。
+  - 行为：每次合法修改**立即**更新侧栏/已打开插件的 Dialog 文案并立即持久化到 `local.sidebar.automation.settings.v1`（全新白名单对象；不含任何 automation 内容或 `confirmDelete`），不触发额外 `list` 刷新，不写 `cli.json` 或任何磁盘文件。Reset 将 overrides 写为 `{}`（恢复 `cli.json`/默认值），不触碰折叠状态 `local.sidebar.automation.ui.v1`。
+  - 键盘：`Tab` / `Shift+Tab` 在 `autoHide → collapsible → showDone → locale → maxVisibleRows → 恢复默认 → 关闭` 间循环；`Enter` / `Space` 激活/切换（`locale` 上切换语言）；`←` / `→` 调整 `maxVisibleRows`；`Esc` 关闭。
+  - 关闭语义：`Esc` 或 `关闭` 不产生额外设置写入，也不会回滚已经即时持久化的修改；打开后未做任何修改直接 `Esc`/`关闭` 时 storage 写入为 0 次。
+  - 若打开 Settings 时已有详情/编辑/创建 Dialog，当前插件 Dialog 会被干净替换为 Settings（不调用重复 `clear()`、不叠层）；未提交的表单输入被丢弃；在飞的 mutation 继续执行并在成功后照常恰好刷新列表一次，Settings 保持打开。旧 Dialog 句柄的迟到关闭不会清掉新的 Settings Dialog。
+  - 持久化优先级：Effective = `parseOptions(cli.json options)` 逐字段叠加清洗后的存储 overrides；存储中非法/越界字段单独丢弃并回退 `options`/默认值（不在读取时 clamp）。
 - **折叠**：点击 `▼/▶` 切换折叠，只写入持久化 `{ collapsed }`，不触发列表请求；重启 TUI（同目录/同机器）保持折叠状态。
 - **详情与生命周期**：
   - 点击行打开详情 Dialog；`查看完整输出` / `收起输出` 切换截断预览与完整 `lastOutput`（完整内容位于固定高度可滚动区域）。
@@ -81,7 +97,7 @@ rg -n 'storage\.store' src   # 仅允许出现在 src/storage.ts
   - 服务端错误：仅显示脱敏后的服务端 `message`（截断 300 字符），error toast，Dialog 保持打开、输入不丢失。
   - 编辑脏字段：仅发送改动字段；未改触发器/到期不会误触发 `done` 任务重激活（OpenCode 原生语义：修改 `done` 任务的 trigger 或 expires 会重新激活它）。`prompt` 动作修改文本时保留原有 `to` 目标；切换为 `shell` 不带 `to`。`expires` 清除显式发送 `expires: false`（仅删空文本视为未改）；`timeout` 清空非空旧值发送 `timeout: false`。无任何改动的保存（no-op）直接关闭 Dialog，不发 `update`、不刷新列表。
   - 取消语义：编辑表单点 `取消` 回到详情视图；创建表单点 `取消` 关闭 Dialog；删除确认点 `取消` 回到详情视图。
-- **键盘**：Dialog/表单视图存活期间注册 modal keymap layer（仅作用于当前 Dialog 与当前表单实例，不是全局命令/快捷键；取消编辑或关闭 Dialog 后该层立即禁用并释放，旧层不会在新表单/新 Dialog 中生效）：
+- **键盘**：Dialog/表单/Settings 视图存活期间注册 modal keymap layer（仅作用于当前 Dialog 与当前表单实例，不是全局命令/快捷键；取消编辑或关闭 Dialog 后该层立即禁用并释放，旧层不会在新表单/新 Dialog 中生效）。全局仅注册一个设置命令层（`/automation-sidebar`，无快捷键）：
   - `Tab` / `Shift+Tab` 在 `名称 → 触发器值 → 时区 → 动作内容 → 到期时间 → 超时 → 取消 → 保存` 之间移动焦点（勾选“清除到期”时跳过 `expires`）；trigger/action chips 仅鼠标点击。
   - `Enter`：在单行输入框中提交；当焦点位于 `保存` / `取消` 按钮（文本前显示 `▶`）时激活对应按钮；多行文本框内 `Enter` 换行。
   - `Ctrl+Enter` 在表单内提交；`Esc` 关闭 Dialog（任何 mutation 进行中时忽略）。
@@ -90,9 +106,10 @@ rg -n 'storage\.store' src   # 仅允许出现在 src/storage.ts
 
 ## 持久化与状态
 
-- 仅使用 `context.storage.store`，key 固定为 `local.sidebar.automation.ui.v1`，形状固定为 `{ collapsed: boolean }`（初始 `{ collapsed: false }`）。
-- 读取经 `sanitizeUiState` 清洗（只保留 boolean `collapsed`，剥离任意多余键）；写入只写 `{ collapsed }`（并清除 draft 上的旧键）。
-- **绝不**向 storage 写入名称、prompt、command、state、lastOutput 等任何自动化内容，也不写 console 日志。
+- 仅使用 `context.storage.store`，且只使用两个固定 key：
+  - `local.sidebar.automation.ui.v1`：固定形状 `{ collapsed: boolean }`（初始 `{ collapsed: false }`）；读取经 `sanitizeUiState` 清洗（只保留 boolean `collapsed`，剥离任意多余键）；写入只写 `{ collapsed }`（并清除 draft 上的旧键）。Reset 设置不触碰此 key。
+  - `local.sidebar.automation.settings.v1`：仅运行时 overrides 白名单 `autoHide?`、`collapsible?`、`showDone?`、`locale?`（`'zh'|'en'`）、`maxVisibleRows?`（整数 1–50），初始 `{}`；读取经 `sanitizeSettingsOverrides` 逐字段清洗；每次写入都是全新白名单对象（清除历史未知键，不原样展开旧存储对象）。
+- **绝不**向 storage 写入名称、prompt、command、state、lastOutput、`confirmDelete`、路径或 token 等任何内容，也不写 console 日志；不写 `cli.json` 或任何文件。
 - 刷新控制器纯内存状态：`{ status, items, errorKind?, errorMessage? }`；`disabled` 错误（`Automation.DisabledError` / 消息含 `automations disabled` / 403）进入 `disabled` 状态并显示包含字面量 `automations: true` 的提示，不自动重试；修复配置后可点击 `↻` 或标题手动恢复。其他错误进入 `error` 状态并保留旧列表，可点击重试提示手动重试。
 
 ## 安全说明
@@ -112,7 +129,7 @@ rg -n 'storage\.store' src   # 仅允许出现在 src/storage.ts
 ## 已知限制与注意事项
 
 - `event` 触发器与 `code` 动作在 TUI 中不可新建/编辑（仅查看与生命周期操作）；`event`/`code` 条目编辑按钮置灰并附说明。
-- `showDone` 在 v1 仅由 options 控制（无运行时 toggle、不持久化）。
+- `showDone` 既可由 `cli.json` options 设默认，也可在 Settings 运行时开关并持久化覆盖；Reset 后回到 options/默认值。
 - 表单 chips（触发器类型/动作类型/清除到期）为鼠标点击切换，不进入 Tab 序列；`清除到期` 是唯一的 expires 清除方式（仅删空文本不清除）。
 - 完整输出区域为固定 8 行高度的滚动框；极长 `lastOutput` 不会撑破 Dialog，可用鼠标滚轮滚动（若宿主滚轮事件未生效属宿主交互细节，可切换回预览）。
 - 键盘层依赖宿主 `keymap.layer`（`mode: 'modal'`）对 `tab` / `shift+tab` / `return` / `ctrl+return` / `escape` 的绑定解析与优先级。若某宿主版本无法拦截，`Tab` 可能不移动焦点、`Esc` 由宿主默认 `onClose` 关闭（清理与刷新语义仍安全）；此时可鼠标点击任意字段聚焦，输入框 `Enter` 与按钮点击均可用。
@@ -129,10 +146,15 @@ src/
   types.ts                  # 对齐 @opencode/client@2.6.7 的类型
   options.ts / i18n.ts / errors.ts / format.ts / rows.ts / form.ts
   refresh.ts / actions.ts / storage.ts / api.ts / theme.ts
+  settings.ts               # 运行时 overrides 白名单/清洗/合并/clamp（纯 TS）
+  settings-controller.ts    # 响应式设置控制器（signal 单一真源 + 白名单持久化）
+  settings-command.ts       # 唯一的全局设置命令 /automation-sidebar（含别名）
   components/sidebar.tsx    # 侧栏区块视图
   components/click.ts       # 左键点击 + preventDefault/stopPropagation 辅助
-  dialogs/focus.ts          # 焦点序列、取消目标、modal keymap layer 纯构建
-  dialogs/automation-dialog.tsx  # 单 Dialog 管理器（token 所有权 + 幂等关闭）
+  components/refresh-spinner.tsx  # 刷新图标 spinner（唯一允许的 100ms 动画定时器）
+  dialogs/focus.ts          # 焦点序列、取消目标、modal keymap layer 纯构建/注册辅助
+  dialogs/settings.tsx      # Settings Dialog 内容与键盘层
+  dialogs/automation-dialog.tsx  # 单 Dialog 管理器（token 所有权 + 幂等关闭 + Settings 替换）
   dialogs/detail.tsx / confirm.tsx / form.tsx
 test/                       # bun:test 单测 + headless 组件渲染测试
 ```

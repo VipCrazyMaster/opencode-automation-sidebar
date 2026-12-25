@@ -1,10 +1,13 @@
 /** @jsxImportSource @opentui/solid */
 import { Match, Show, Switch, createEffect, createSignal, onCleanup } from "solid-js"
+import type { JSX } from "@opentui/solid"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { AutomationApi } from "../api"
 import type { ActionRunner, LifecycleUiHooks } from "../actions"
 import type { AutomationInfo, LifecycleAction } from "../types"
-import { t, type Locale } from "../i18n"
+import type { SidebarOptions } from "../options"
+import type { SettingsController } from "../settings-controller"
+import { t } from "../i18n"
 import {
   buildConfirmDeleteModel,
   canEditAutomation,
@@ -16,10 +19,12 @@ import { buildEscapeKeymapLayer, cancelTargetView, registerModalKeymapLayer } fr
 import { ConfirmDeleteView } from "./confirm"
 import { DetailView } from "./detail"
 import { FormView } from "./form"
+import { SettingsDialogContent } from "./settings"
 
 export interface AutomationDialogDeps {
   ctx: Plugin.Context
-  locale: Locale
+  /** Read dynamically so runtime locale changes update open dialog labels. */
+  getOptions: () => SidebarOptions
   directory: string
   currentSessionID?: string
   api: AutomationApi
@@ -55,7 +60,13 @@ export function closeActiveAutomationDialog(): void {
   activeHandle = null
 }
 
-export function openAutomationDialog(deps: AutomationDialogDeps, target: DialogTarget): AutomationDialogHandle {
+type ManagedDialogSize = "medium" | "large" | "xlarge"
+
+function openManagedDialog(
+  ctx: Plugin.Context,
+  size: ManagedDialogSize,
+  renderContent: (handle: InternalDialogHandle) => JSX.Element,
+): AutomationDialogHandle {
   if (activeHandle && !activeHandle.closed) activeHandle.teardown()
 
   const token = Symbol("local.sidebar.automation.dialog")
@@ -78,7 +89,7 @@ export function openAutomationDialog(deps: AutomationDialogDeps, target: DialogT
       }
     }
     closedListeners.clear()
-    if (clearHost && owned) deps.ctx.ui.dialog.clear()
+    if (clearHost && owned) ctx.ui.dialog.clear()
   }
 
   handle = {
@@ -106,16 +117,56 @@ export function openAutomationDialog(deps: AutomationDialogDeps, target: DialogT
   }
   activeHandle = handle
 
-  deps.ctx.ui.dialog.show(
-    () => <AutomationDialogRoot deps={deps} target={target} handle={handle} />,
+  ctx.ui.dialog.show(
+    () => renderContent(handle),
     () => {
       // Host closed the dialog (its own Esc/backdrop): clean up without clear().
       handle.teardown()
     },
   )
   // dialog.show resets presentation options, so set the size synchronously right after.
-  deps.ctx.ui.dialog.set({ size: "xlarge" })
+  ctx.ui.dialog.set({ size })
   return handle
+}
+
+export function openAutomationDialog(deps: AutomationDialogDeps, target: DialogTarget): AutomationDialogHandle {
+  return openManagedDialog(deps.ctx, "xlarge", (handle) => (
+    <AutomationDialogRoot deps={deps} target={target} handle={handle} />
+  ))
+}
+
+export interface SettingsDialogDeps {
+  context: Plugin.Context
+  settings: SettingsController
+}
+
+export function openSettingsDialog(deps: SettingsDialogDeps): AutomationDialogHandle {
+  return openManagedDialog(deps.context, "medium", (handle) => (
+    <SettingsDialogRoot context={deps.context} settings={deps.settings} handle={handle} />
+  ))
+}
+
+function SettingsDialogRoot(props: {
+  context: Plugin.Context
+  settings: SettingsController
+  handle: InternalDialogHandle
+}) {
+  const [closedSignal, setClosedSignal] = createSignal(false)
+  const unsubscribeClosed = props.handle.onClosed(() => setClosedSignal(true))
+  onCleanup(() => {
+    unsubscribeClosed()
+    props.handle.teardown()
+  })
+  return (
+    <Show when={!closedSignal() && !props.handle.isClosed()}>
+      <SettingsDialogContent
+        ctx={props.context}
+        settings={props.settings}
+        isClosed={() => closedSignal() || props.handle.isClosed()}
+        onClose={() => props.handle.close()}
+      />
+    </Show>
+  )
 }
 
 function AutomationDialogRoot(props: {
@@ -124,7 +175,7 @@ function AutomationDialogRoot(props: {
   handle: InternalDialogHandle
 }) {
   const ctx = props.deps.ctx
-  const locale = props.deps.locale
+  const locale = () => props.deps.getOptions().locale
 
   const [view, setView] = createSignal<"detail" | "confirmDelete" | "form">(
     props.target.type === "create" ? "form" : "detail",
@@ -177,7 +228,7 @@ function AutomationDialogRoot(props: {
     },
     toastError: (message) => {
       if (isClosed()) return
-      ctx.ui.toast.show({ title: t(locale, "actionFailed"), message, variant: "error" })
+      ctx.ui.toast.show({ title: t(locale(), "actionFailed"), message, variant: "error" })
     },
   }
 
@@ -245,7 +296,7 @@ function AutomationDialogRoot(props: {
           {(mode) => (
             <FormView
               ctx={ctx}
-              locale={locale}
+              locale={locale()}
               mode={mode()}
               busy={formBusy()}
               onBusyChange={onFormBusyChange}
@@ -262,8 +313,8 @@ function AutomationDialogRoot(props: {
           {(item) => (
             <ConfirmDeleteView
               ctx={ctx}
-              locale={locale}
-              model={buildConfirmDeleteModel(item(), locale)}
+              locale={locale()}
+              model={buildConfirmDeleteModel(item(), locale())}
               busy={busyAction() === "delete" || props.deps.runner.isLocked(item().id)}
               onConfirm={onConfirmDelete}
               onCancel={onCancelConfirm}
@@ -274,7 +325,7 @@ function AutomationDialogRoot(props: {
           {(item) => (
             <DetailView
               ctx={ctx}
-              locale={locale}
+              locale={locale()}
               item={item()}
               states={statesFor(item())}
               currentSessionID={props.deps.currentSessionID}
