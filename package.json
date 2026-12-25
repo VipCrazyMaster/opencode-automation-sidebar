@@ -2,8 +2,31 @@
   "name": "opencode-automation-sidebar",
   "version": "0.1.0",
   "type": "module",
-  "private": true,
-  "description": "OpenCode TUI sidebar plugin for viewing and managing native Automations",
+  "description": "OpenCode TUI sidebar plugin for viewing, managing and scheduling native Automations, with runtime settings and a refresh spinner",
+  "license": "MIT",
+  "author": "VipCrazyMaster",
+  "homepage": "https://github.com/VipCrazyMaster/opencode-automation-sidebar#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VipCrazyMaster/opencode-automation-sidebar.git"
+  },
+  "bugs": {
+    "url": "https://github.com/VipCrazyMaster/opencode-automation-sidebar/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-tui",
+    "tui",
+    "automation",
+    "scheduler",
+    "cron",
+    "sidebar",
+    "solidjs"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "exports": {
     "./tui": "./dist/tui.tsx"
   },
@@ -11,7 +34,9 @@
     "dist",
     "src",
     "tui.tsx",
-    "README.md"
+    "README.md",
+    "README.en.md",
+    "LICENSE"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
