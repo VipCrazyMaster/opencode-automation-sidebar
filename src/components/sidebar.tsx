@@ -139,7 +139,7 @@ export function AutomationSidebar(props: AutomationSidebarProps) {
               id="automation-sidebar.toggle"
               selectable={false}
               onMouseUp={(event) => leftClick(event, toggleCollapsed)}
-              fg={themeColor(ctx.theme, "muted")}
+              fg={themeColor(ctx.theme, "base")}
             >
               {collapsed() ? "▶" : "▼"}
             </text>
