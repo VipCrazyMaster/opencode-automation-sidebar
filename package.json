@@ -5,13 +5,14 @@
   "description": "OpenCode TUI sidebar plugin for viewing, managing and scheduling native Automations, with runtime settings and a refresh spinner",
   "license": "MIT",
   "author": "VipCrazyMaster",
-  "homepage": "https://github.com/VipCrazyMaster/opencode-automation-sidebar#readme",
+  "homepage": "https://github.com/VipCrazyMaster/opencode-plugin-suite/tree/main/packages/automation-sidebar#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/VipCrazyMaster/opencode-automation-sidebar.git"
+    "url": "git+https://github.com/VipCrazyMaster/opencode-plugin-suite.git",
+    "directory": "packages/automation-sidebar"
   },
   "bugs": {
-    "url": "https://github.com/VipCrazyMaster/opencode-automation-sidebar/issues"
+    "url": "https://github.com/VipCrazyMaster/opencode-plugin-suite/issues"
   },
   "keywords": [
     "opencode",
